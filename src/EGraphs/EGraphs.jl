@@ -21,6 +21,7 @@ include("uniquequeue.jl")
 
 include("enodes.jl")
 include("egraph.jl")
+include("candidates.jl")
 export Id, EClass, find, lookup, arity, EGraph, merge!, in_same_class, addexpr!, rebuild!
 export has_constant, get_constant, constant_id, add_constant!
 

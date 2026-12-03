@@ -31,6 +31,11 @@ mutable struct Workspace
   every e-class where the pattern is searched.
   """
   const ground_ids::OptBuffer{UInt64}
+  """
+  Ids of the e-nodes that the bind instructions of an e-matcher try instead of
+  scanning an e-class, one list on top of the other.
+  """
+  const candidates::OptBuffer{UInt64}
   "Scratch e-nodes, one for each arity: `nodes[arity + 1]`."
   const nodes::Vector{VecExpr}
   "Ids, in the e-graph being saturated, of the constants of each rule of the theory."
@@ -47,6 +52,7 @@ Workspace() = Workspace(
   OptBuffer{UInt64}(64),
   OptBuffer{UInt64}(16),
   OptBuffer{UInt64}(16),
+  OptBuffer{UInt64}(64),
   VecExpr[],
   Vector{Id}[],
   Id[],

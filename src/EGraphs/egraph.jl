@@ -54,6 +54,12 @@ mutable struct EClass{D}
   const nodes::ClassNodes
   const parents::Vector{Id}
   data::Union{D,Nothing}
+  """
+  One bit for each signature of the e-nodes of the e-class in a rebuilt
+  e-graph ([`signature_bit`](@ref)): an e-class whose mask does not have the
+  bit of a signature has no e-node with that signature.
+  """
+  signature_mask::UInt64
 end
 
 # Interface for indexing EClass
@@ -530,7 +536,7 @@ function add!(g::EGraph{ExpressionType,Analysis}, n::VecExpr)::Id where {Express
     push!(g.classes[IdKey(c_id)].parents, id)
   end
 
-  eclass = EClass{Analysis}(id, ClassNodes(nodes, Id[id]), Id[], make(g, nodes[id]))
+  eclass = EClass{Analysis}(id, ClassNodes(nodes, Id[id]), Id[], make(g, nodes[id]), UInt64(0))
   g.classes[IdKey(id)] = eclass
   # The e-class is not in `classes_by_op` until the e-graph is rebuilt
   push!(g.touched, id)
@@ -705,6 +711,9 @@ end
 segment_classes(g::EGraph{E,A}, n::VecExpr, children::UnitRange{Int}) where {E,A} =
   EClass{A}[canonical_class(g, n[i]) for i in children]
 
+"The bit of `signature` in the mask of the signatures of an e-class (`EClass.signature_mask`)."
+@inline signature_bit(signature::Id)::UInt64 = UInt64(1) << ((signature * 0x9e3779b97f4a7c15) >>> 58)
+
 "Add `id` to the sorted vector `ids`, unless it is there."
 function insert_sorted!(ids::Vector{Id}, id::Id)
   if isempty(ids) || last(ids) < id
@@ -756,17 +765,21 @@ function rebuild_classes!(g::EGraph)
   end
 
   for class_id in touched
-    ids = classes[IdKey(class_id)].nodes.ids
+    eclass = classes[IdKey(class_id)]
+    ids = eclass.nodes.ids
     if length(ids) > 1
       filter!(id -> !isduplicate(nodes, id), ids)
       sort!(ids, by = id -> (v_signature(nodes[id]), id))
     end
 
+    signature_mask = UInt64(0)
     for (i, id) in enumerate(ids)
       signature = v_signature(nodes[id])
       i > 1 && signature == v_signature(nodes[ids[i - 1]]) && continue
+      signature_mask |= signature_bit(signature)
       insert_sorted!(get!(() -> Id[], g.classes_by_op, IdKey(signature)), class_id)
     end
+    eclass.signature_mask = signature_mask
   end
 
   empty!(touched)
