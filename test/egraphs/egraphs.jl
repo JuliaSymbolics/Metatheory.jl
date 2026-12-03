@@ -149,3 +149,27 @@ end
   @test find(g, addexpr!(g, :(f(b, a)))) == find(g, g.root)
   @test length(g.classes) == 2
 end
+
+@testset "E-nodes taken from the e-graph can be used after an equal e-node replaced them" begin
+  g = EGraph{Expr,Nothing}()
+  fa, fb = addexpr!(g, :(f(a))), addexpr!(g, :(f(b)))
+  a, b, c = addexpr!(g, :a), addexpr!(g, :b), addexpr!(g, :c)
+  # c has more parents than a: it stays the root when the two are merged
+  foreach(term -> addexpr!(g, term), (:(p1(c)), :(p2(c)), :(p3(c))))
+  held = [n for eclass in values(g.classes) for n in eclass.nodes]
+
+  union!(g, a, b)
+  rebuild!(g)
+  @test find(g, fa) == find(g, fb)
+  # f(a) and f(b) are one e-node now, but both are still held
+  @test all(n -> lookup(g, n) != 0, held)
+  foreach(v_hash!, held)
+
+  union!(g, a, c)
+  rebuild!(g; should_check_memo = true)
+  @test find(g, fa) == find(g, fb) == find(g, addexpr!(g, :(f(c))))
+  rebuild!(g)
+  @test length(g.classes) == 5
+  # a, b, c, f(c), p1(c), p2(c), p3(c)
+  @test sum(length(eclass.nodes) for eclass in values(g.classes)) == 7
+end

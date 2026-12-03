@@ -732,7 +732,7 @@ function rebuild_classes!(g::EGraph)
   for class_id in touched
     ids = classes[IdKey(class_id)].nodes.ids
     if length(ids) > 1
-      filter!(id -> !isduplicate(nodes[id]), ids)
+      filter!(id -> !isduplicate(nodes, id), ids)
       sort!(ids, by = id -> (v_signature(nodes[id]), id))
     end
 
@@ -761,9 +761,11 @@ one, which leaves the hashcons and is dropped from its e-class by
 function repair!(g::EGraph, id::Id)::Bool
   nodes = g.nodes
   n = nodes[id]
-  hash = v_hash(n)
   # Another e-node took the place of this one, and it is pending as well
-  iszero(hash) && return false
+  isduplicate(nodes, id) && return false
+  # The hash in the e-node is the one it is in the hashcons with, unless a
+  # program cleared it: then it is computed again, from the same words.
+  hash = v_hash!(n)
 
   changed = false
   for i in v_children_range(n)
@@ -786,7 +788,7 @@ function repair!(g::EGraph, id::Id)::Bool
     return false
   end
 
-  v_unset_hash!(n)
+  nodes.duplicates[id] = true
   merged = union!(g, other_id, id)
   # The e-nodes were in the same e-class already: it has to drop this one
   merged || push!(g.touched, find(g, id))
@@ -806,7 +808,7 @@ function process_unions!(g::EGraph{ExpressionType,AnalysisType})::Int where {Exp
       node_id = pop!(g.analysis_pending)
       node = nodes[node_id]
       # The e-node that took the place of a duplicate is a parent of the same e-classes
-      isduplicate(node) && continue
+      isduplicate(nodes, node_id) && continue
       eclass = g.classes[IdKey(find(g, node_id))]
 
       node_data = make(g, node)
@@ -848,7 +850,7 @@ function check_memo(g::EGraph)::Bool
       node = g.nodes[node_id]
       @assert find(g, node_id) == id.val
       @assert all(child_id -> find(g, child_id) == child_id, v_children(node)) "e-node $node of e-class $(id.val) is not canonical"
-      (found_id, _) = probe(g.memo, g.nodes, node, v_hash(node))
+      (found_id, _) = probe(g.memo, g.nodes, node, v_hash!(node))
       @assert found_id == node_id "e-node $node of e-class $(id.val) is equal to e-node $(found_id) of e-class $(find(g, found_id))"
       class_ids = get!(() -> Id[], classes_by_op, IdKey(v_signature(node)))
       (isempty(class_ids) || last(class_ids) != id.val) && push!(class_ids, id.val)

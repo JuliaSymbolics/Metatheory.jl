@@ -14,18 +14,21 @@ the e-node had when it was created. `memory[id]` is the e-node, as a `VecExpr`
 that is a window on the shared memory and not a copy. E-nodes are never
 removed.
 
-The hash stored in an e-node says if the e-node is in the hashcons of the
-e-graph ([`Hashcons`](@ref)): it is `0` for the e-nodes that became equal to
-another e-node when the e-classes of their children were merged. Those e-nodes
-are duplicates, they are no longer in any e-class.
+An e-node that becomes equal to another e-node, when the e-classes of their
+children are merged, is a duplicate: the other e-node takes its place in the
+hashcons and in its e-class. `duplicates` has one bit for every e-node that
+says so. It is not kept in the e-node, whose words are the term and the hash
+of the term, and can be read and written through any `VecExpr` on them.
 """
 mutable struct ENodeMemory
   words::Memory{Id}
   "The e-node with id `id` is `words[(offsets[id] + 1):offsets[id + 1]]`."
   const offsets::Vector{Int}
+  "By e-node id: was the e-node found equal to another e-node, which took its place?"
+  const duplicates::BitVector
 end
 
-ENodeMemory() = ENodeMemory(Memory{Id}(undef, 256), Int[0])
+ENodeMemory() = ENodeMemory(Memory{Id}(undef, 256), Int[0], BitVector())
 
 "The number of e-nodes."
 Base.length(memory::ENodeMemory) = length(memory.offsets) - 1
@@ -50,11 +53,12 @@ function Base.push!(memory::ENodeMemory, n::VecExpr)::Id
   end
   unsafe_copyto!(words, used + 1, n.data, n.offset + 1, length(n))
   push!(offsets, needed)
+  push!(memory.duplicates, false)
   Id(length(offsets) - 1)
 end
 
-"Was the e-node found equal to another e-node of the e-graph, which took its place?"
-@inline isduplicate(n::VecExpr)::Bool = iszero(v_hash(n))
+"Was e-node `id` found equal to another e-node of the e-graph, which took its place?"
+@inline isduplicate(memory::ENodeMemory, id::Id)::Bool = memory.duplicates[id]
 
 """
     ClassNodes
