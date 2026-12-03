@@ -270,10 +270,10 @@ function instantiate_enode!(
     # The variable is bound to an e-class, or to a literal by the id of its constant
     v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
     n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
-    return insert ? add!(g, n, true) : lookup(g, n)
+    return insert ? add!(g, n) : lookup(g, n)
   elseif p.type === PAT_LITERAL
     n = scratch_node!(ws, Id(0), Id(0), ws.constants[p.head_slot], 0)
-    return insert ? add!(g, n, true) : lookup(g, n)
+    return insert ? add!(g, n) : lookup(g, n)
   end
 
   # The e-classes of the children are collected on a stack, then moved to the e-node.
@@ -308,7 +308,7 @@ function instantiate_enode!(
   end
   truncate!(ids, base)
 
-  insert && return add!(g, n, true)
+  insert && return add!(g, n)
 
   id = lookup(g, n)
   if iszero(id) && head_id != name_id

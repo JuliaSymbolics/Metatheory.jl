@@ -14,6 +14,7 @@
 - Extraction chooses between e-nodes of the same cost without using hash values, so its result is the same on every version of Julia.
 - `lookup_pat` is no longer exported.
 - Faster equality saturation: rules are searched and applied without dynamic dispatch, e-nodes have their own hash function, and extraction does not allocate. The `costs` passed to a cost function are only valid during the call. `Extractor` stores `costs` and `best` e-nodes in vectors indexed by e-class id.
+- All the e-nodes of an e-graph share one block of memory (`EGraphs.ENodeMemory`) and are found through a hashcons made for them (`EGraphs.Hashcons`): adding an e-node to an e-graph does not allocate an object for it. A `VecExpr` is a window on memory (`data`, `offset`, `len`): an e-node taken from an e-graph is not a copy, `copy` it to keep it as it is while the e-graph changes. `eclass.nodes` is a read-only vector, `eclass.parents` and `g.pending` hold ids of e-nodes, `g.memo` is not a `Dict`, and `EGraphs.add!(g, n)` has no `should_copy` argument.
 
 # 2.0
 - No longer dispatch against types, but instead dispatch against objects.

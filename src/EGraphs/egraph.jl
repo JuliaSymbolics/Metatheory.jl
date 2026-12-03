@@ -41,14 +41,18 @@ function make end
 
 An `EClass` is an equivalence class of terms.
 
-The children and parent nodes are stored as [`VecExpr`](@ref)s for performance, which
-means that without a reference to the [`EGraph`](@ref) object we cannot re-build human-readable terms
-they represent. The [`EGraph`](@ref) itself comes with pretty printing for human-readable terms.
+`nodes` are the e-nodes of the e-class, a read-only vector of [`VecExpr`](@ref).
+E-nodes hold ids and not Julia objects, which means that without a reference to
+the [`EGraph`](@ref) object we cannot re-build human-readable terms they
+represent. The [`EGraph`](@ref) itself comes with pretty printing for human-readable terms.
+
+`parents` are the ids of the e-nodes that have this e-class as a child, and
+`nodes.ids` the ids of the e-nodes of the e-class, see [`ENodeMemory`](@ref).
 """
 mutable struct EClass{D}
   const id::Id
-  const nodes::Vector{VecExpr}
-  const parents::Vector{Pair{VecExpr,Id}}
+  const nodes::ClassNodes
+  const parents::Vector{Id}
   data::Union{D,Nothing}
 end
 
@@ -69,10 +73,6 @@ function Base.show(io::IO, a::EClass)
   for n in a.nodes
     println(io, "    $n")
   end
-end
-
-function addparent!(@nospecialize(a::EClass), n::VecExpr, id::Id)
-  push!(a.parents, (n => id))
 end
 
 """
@@ -189,11 +189,19 @@ mutable struct EGraph{ExpressionType,Analysis}
   classes::Dict{IdKey,EClass{Analysis}}
 
   """
-  hashcons mapping e-nodes to their e-class id
+  the memory shared by all the e-nodes of the e-graph
 
-  The `e-node --> (potentially non-root id)` mapping.
+  The `e-node id --> e-node` mapping. The id of an e-node is the id that its
+  e-class had when the e-node was added: `find(g, id)` is its e-class now.
   """
-  memo::Dict{VecExpr,Id}
+  nodes::ENodeMemory
+
+  """
+  hashcons finding the e-node that is equal to a given one
+
+  The `e-node --> e-node id` mapping. `length(memo)` is the number of e-nodes of the e-graph.
+  """
+  memo::Hashcons
 
   """
   the constants in the e-graph
@@ -205,9 +213,9 @@ mutable struct EGraph{ExpressionType,Analysis}
   constants::Constants
 
   """
-  Nodes which need to be processed for rebuilding. The id is the id of the enode, not the canonical id of the eclass.
+  Ids of the e-nodes which need to be processed for rebuilding: the e-class of one of their children was merged into another.
   """
-  pending::Vector{Pair{VecExpr,Id}}
+  pending::Vector{Id}
 
   """
   When an e-node is added to an e-graph for the first time, we add analysis data to the
@@ -218,7 +226,7 @@ mutable struct EGraph{ExpressionType,Analysis}
   This is a queue for e-nodes which have had the analysis of some of their arguments
   updated, but have not updated the analysis of their parent e-class yet.
   """
-  analysis_pending::UniqueQueue{Pair{VecExpr,Id}}
+  analysis_pending::UniqueQueue{Id}
 
   """
   The Id of the e-class that we have built this e-graph to simplify.
@@ -234,6 +242,9 @@ mutable struct EGraph{ExpressionType,Analysis}
   "If we use global buffers we may need to lock. Defaults to false."
   needslock::Bool
   lock::ReentrantLock
+
+  "Stack where [`addexpr!`](@ref) builds the e-nodes of a term before adding them."
+  scratch::OptBuffer{Id}
 end
 
 
@@ -243,21 +254,22 @@ Construct an EGraph from a starting symbolic expression `expr`.
 """
 function EGraph{ExpressionType,Analysis}(; needslock::Bool = false) where {ExpressionType,Analysis}
   classes = Dict{IdKey,EClass{Analysis}}(); sizehint!(classes, 64)
-  memo = Dict{VecExpr,Id}(); sizehint!(memo, 64)
   constants = Constants()
   classes_by_op = Dict{IdKey,Vector{Id}}(); sizehint!(classes_by_op, 32)
   EGraph{ExpressionType,Analysis}(
     UnionFind(),
     classes,
-    memo,
+    ENodeMemory(),
+    Hashcons(),
     constants,
-    Pair{VecExpr,Id}[],
-    UniqueQueue{Pair{VecExpr,Id}}(),
+    Id[],
+    UniqueQueue{Id}(),
     0,
     classes_by_op,
     false,
     needslock,
     ReentrantLock(),
+    OptBuffer{Id}(64),
   )
 end
 EGraph(; kwargs...) = EGraph{Expr,Nothing}(; kwargs...)
@@ -380,11 +392,14 @@ Returns the canonical e-class id for a given e-class.
 
 """
 Make sure all of the arguments of `n` point to root nodes in the unionfind
-data structure for `g`.
+data structure for `g`, and that the hash of `n` is the hash of its content.
+
+`n` must not be an e-node of `g`: those are in the hashcons under the hash
+they have, and [`rebuild!`](@ref) is what makes them canonical.
 """
 function canonicalize!(g::EGraph, n::VecExpr)
   if v_isexpr(n)
-    for i in (VECEXPR_META_LENGTH + 1):length(n)
+    for i in v_children_range(n)
       @inbounds n[i] = find(g, n[i])
     end
     v_unset_hash!(n)
@@ -393,10 +408,18 @@ function canonicalize!(g::EGraph, n::VecExpr)
   n
 end
 
-function lookup(g::EGraph, n::VecExpr)::Id
-  canonicalize!(g, n)
+"An e-node equal to `n` that can be modified: `n` itself, unless it is in the memory shared by the e-nodes of `g`."
+@inline scratch_copy(g::EGraph, n::VecExpr)::VecExpr = n.data === g.nodes.words ? copy(n) : n
 
-  id = get(g.memo, n, zero(Id))
+"""
+    lookup(g::EGraph, n::VecExpr)::Id
+
+The id of the e-class of `g` that has an e-node equal to `n`, or `0` if there
+is none. The children of `n` are canonicalized in place.
+"""
+function lookup(g::EGraph, n::VecExpr)::Id
+  n = canonicalize!(g, scratch_copy(g, n))
+  (id, _) = probe(g.memo, g.nodes, n, v_hash(n))
   iszero(id) ? id : find(g, id)
 end
 
@@ -408,35 +431,54 @@ function add_class_by_op(g::EGraph, n, eclass_id)
 end
 
 """
-Inserts an e-node in an [`EGraph`](@ref)
-"""
-function add!(g::EGraph{ExpressionType,Analysis}, n::VecExpr, should_copy::Bool)::Id where {ExpressionType,Analysis}
-  canonicalize!(g, n)
+    add!(g::EGraph, n::VecExpr)::Id
 
-  id = get(g.memo, n, zero(Id))
+Insert an e-node in an [`EGraph`](@ref) and return the id of its e-class. The
+children of `n` are canonicalized in place, and the e-graph keeps a copy of
+`n` in the memory shared by its e-nodes.
+"""
+function add!(g::EGraph{ExpressionType,Analysis}, n::VecExpr)::Id where {ExpressionType,Analysis}
+  n = canonicalize!(g, scratch_copy(g, n))
+  hash = v_hash(n)
+  nodes = g.nodes
+
+  (id, slot) = probe(g.memo, nodes, n, hash)
   iszero(id) || return id
 
-  if should_copy
-    n = copy(n)
+  # Create a new singleton e-class. The e-node gets the id of the e-class.
+  id = push!(g.uf)
+  push!(nodes, n)
+  fill_slot!(g.memo, slot, hash, id)
+
+  for c_id in v_children(n)
+    push!(g.classes[IdKey(c_id)].parents, id)
   end
-
-  id = push!(g.uf) # create new singleton eclass
-
-  if v_isexpr(n)
-    for c_id in v_children(n)
-      addparent!(g.classes[IdKey(c_id)], n, id)
-    end
-  end
-
-  g.memo[n] = id
 
   add_class_by_op(g, n, id)
-  eclass = EClass{Analysis}(id, VecExpr[copy(n)], Pair{VecExpr,Id}[], make(g, n))
+  eclass = EClass{Analysis}(id, ClassNodes(nodes, Id[id]), Id[], make(g, nodes[id]))
   g.classes[IdKey(id)] = eclass
   modify!(g, eclass)
-  push!(g.pending, n => id)
 
   return id
+end
+
+"""
+Push an e-node with room for `arity` children on top of the stack `buffer`.
+The e-node is valid until something else is pushed: `truncate!` the stack to
+its previous length to release it.
+"""
+@inline function push_enode!(buffer::OptBuffer{Id}, flags::Id, signature::Id, head::Id, arity::Int)::VecExpr
+  base = length(buffer)
+  len = VECEXPR_META_LENGTH + arity
+  resize!(buffer, base + len)
+  mem = buffer.mem
+  @inbounds begin
+    mem[base + 1] = Id(0) # no hash yet
+    mem[base + 2] = flags
+    mem[base + 3] = signature
+    mem[base + 4] = head
+  end
+  VecExpr(mem, base, len)
 end
 
 
@@ -460,24 +502,34 @@ function addexpr!(g::EGraph, se)::Id
   se isa EClass && return se.id
   e = preprocess(se)
 
-  isexpr(e) || return add!(g, v_new_literal(add_constant!(g, e)), false)
+  # The e-nodes are built on a stack and copied by the e-graph when they are new
+  scratch = g.scratch
+  base = length(scratch)
+
+  if !isexpr(e)
+    id = add!(g, push_enode!(scratch, Id(0), Id(0), add_constant!(g, e), 0))
+    truncate!(scratch, base)
+    return id
+  end
 
   args = iscall(e) ? arguments(e) : children(e)
   ar = length(args)
-  n = v_new(ar)
-  v_set_flag!(n, VECEXPR_FLAG_ISTREE)
-  iscall(e) && v_set_flag!(n, VECEXPR_FLAG_ISCALL)
   h = iscall(e) ? operation(e) : head(e)
   head_id = add_constant!(g, h)
-  v_set_head!(n, head_id)
   # The signature is made of the quoted operation and of the arity
   quoted_h = maybe_quote_operation(h)
-  v_set_signature!(n, v_make_signature(quoted_h === h ? head_id : add_constant!(g, quoted_h), ar))
-  for i in v_children_range(n)
-    @inbounds n[i] = addexpr!(g, args[i - VECEXPR_META_LENGTH])
+  signature = v_make_signature(quoted_h === h ? head_id : add_constant!(g, quoted_h), ar)
+  flags = Id(VECEXPR_FLAG_ISTREE) | (iscall(e) ? Id(VECEXPR_FLAG_ISCALL) : Id(0))
+  push_enode!(scratch, flags, signature, head_id, ar)
+  for i in 1:ar
+    child_id = addexpr!(g, args[i])
+    # Adding the child may have moved the stack to a larger memory
+    @inbounds scratch.mem[base + VECEXPR_META_LENGTH + i] = child_id
   end
 
-  add!(g, n, false)
+  id = add!(g, VecExpr(scratch.mem, base, VECEXPR_META_LENGTH + ar))
+  truncate!(scratch, base)
+  id
 end
 
 """
@@ -515,7 +567,7 @@ function Base.union!(
 
 
   # update eclass_1
-  append!(eclass_1.nodes, eclass_2.nodes)
+  append!(eclass_1.nodes.ids, eclass_2.nodes.ids)
   append!(eclass_1.parents, eclass_2.parents)
   eclass_1.data = new_data
 
@@ -544,14 +596,13 @@ function rebuild_classes!(g::EGraph)
     empty!(v)
   end
 
+  nodes = g.nodes
   for (eclass_id, eclass) in g.classes
-    for n in eclass.nodes
-      canonicalize!(g, n)
-    end
-    # Dedup eclass nodes by hash (after canonicalize! hashes are fresh).
-    # Sort-then-scan avoids allocating a Set{VecExpr} that unique! would use.
-    sort!(eclass.nodes, by = v_hash)
-    dedup_sorted_vecexpr!(eclass.nodes)
+    # The e-nodes are canonical once the pending unions are processed. What is
+    # left to do is dropping the ones that became equal to another e-node.
+    ids = eclass.nodes.ids
+    filter!(id -> !isduplicate(nodes[id]), ids)
+    sort!(ids, by = id -> v_hash(nodes[id]))
 
     for n in eclass.nodes
       add_class_by_op(g, n, eclass_id.val)
@@ -563,18 +614,6 @@ function rebuild_classes!(g::EGraph)
     # Two-pointer dedup for sorted UInt64 vector — avoids Set allocation.
     dedup_sorted_ids!(v)
   end
-end
-
-function dedup_sorted_vecexpr!(v::Vector{VecExpr})
-  isempty(v) && return
-  j = 1
-  @inbounds for i in 2:length(v)
-    if v[i] != v[j]
-      j += 1
-      v[j] = v[i]
-    end
-  end
-  resize!(v, j)
 end
 
 function dedup_sorted_ids!(v::Vector{Id})
@@ -589,28 +628,65 @@ function dedup_sorted_ids!(v::Vector{Id})
   resize!(v, j)
 end
 
+"""
+    repair!(g::EGraph, id::Id)::Bool
+
+Make e-node `id` canonical again after the e-classes of some of its children
+were merged into others. The e-node is modified in place, and it moves in the
+hashcons since its hash changes.
+
+If the e-node became equal to another e-node, their e-classes are merged: this
+is how equalities propagate upwards. The other e-node takes the place of this
+one, which leaves the hashcons and is dropped from its e-class by
+[`rebuild_classes!`](@ref). Returns `true` if two e-classes were merged.
+"""
+function repair!(g::EGraph, id::Id)::Bool
+  nodes = g.nodes
+  n = nodes[id]
+  hash = v_hash(n)
+  # Another e-node took the place of this one, and it is pending as well
+  iszero(hash) && return false
+
+  changed = false
+  for i in v_children_range(n)
+    child_id = @inbounds n[i]
+    root_id = find(g, child_id)
+    if root_id != child_id
+      @inbounds n[i] = root_id
+      changed = true
+    end
+  end
+  changed || return false
+
+  memo = g.memo
+  delete!(memo, hash, id)
+  v_unset_hash!(n)
+  hash = v_hash!(n)
+  (other_id, slot) = probe(memo, nodes, n, hash)
+  if iszero(other_id)
+    fill_slot!(memo, slot, hash, id)
+    return false
+  end
+
+  v_unset_hash!(n)
+  union!(g, other_id, id)
+end
+
 function process_unions!(g::EGraph{ExpressionType,AnalysisType})::Int where {ExpressionType,AnalysisType}
   n_unions = 0
+  nodes = g.nodes
 
   while !isempty(g.pending) || !isempty(g.analysis_pending)
     while !isempty(g.pending)
-      (node::VecExpr, eclass_id::Id) = pop!(g.pending)
-      node = copy(node)
-      canonicalize!(g, node)
-      old_class_id = get!(g.memo, node, eclass_id)
-      if old_class_id != eclass_id
-        did_something = union!(g, old_class_id, eclass_id)
-        # TODO unique! can node dedup be moved here? compare performance
-        # did_something && unique!(g[eclass_id].nodes)
-        n_unions += did_something
-      end
+      n_unions += repair!(g, pop!(g.pending))
     end
 
     while !isempty(g.analysis_pending)
-      (node::VecExpr, eclass_id::Id) = pop!(g.analysis_pending)
-      eclass_id = find(g, eclass_id)
-      eclass_id_key = IdKey(eclass_id)
-      eclass = g.classes[eclass_id_key]
+      node_id = pop!(g.analysis_pending)
+      node = nodes[node_id]
+      # The e-node that took the place of a duplicate is a parent of the same e-classes
+      isduplicate(node) && continue
+      eclass = g.classes[IdKey(find(g, node_id))]
 
       node_data = make(g, node)
       if !isnothing(node_data)
@@ -633,22 +709,24 @@ function process_unions!(g::EGraph{ExpressionType,AnalysisType})::Int where {Exp
   n_unions
 end
 
+"""
+Check that the hashcons finds every e-node of every e-class, that e-nodes are
+canonical, and that no two e-nodes of the e-graph are equal.
+"""
 function check_memo(g::EGraph)::Bool
-  test_memo = Dict{VecExpr,Id}()
+  n_nodes = 0
   for (id, class) in g.classes
     @assert id.val == class.id
-    for node in class.nodes
-      old_id = get!(test_memo, node, id.val)
-      if old_id != id.val
-        @assert find(g, old_id) == find(g, id.val) "Unexpected equivalence $node $(g[find(g, id.val)].nodes) $(g[find(g, old_id)].nodes)"
-      end
+    for node_id in class.nodes.ids
+      n_nodes += 1
+      node = g.nodes[node_id]
+      @assert find(g, node_id) == id.val
+      @assert all(child_id -> find(g, child_id) == child_id, v_children(node)) "e-node $node of e-class $(id.val) is not canonical"
+      (found_id, _) = probe(g.memo, g.nodes, node, v_hash(node))
+      @assert found_id == node_id "e-node $node of e-class $(id.val) is equal to e-node $(found_id) of e-class $(find(g, found_id))"
     end
   end
-
-  for (node, id) in test_memo
-    @assert id == find(g, id)
-    @assert id == find(g, g.memo[node])
-  end
+  @assert n_nodes == length(g.memo)
 
   true
 end
@@ -668,21 +746,9 @@ upwards merging in an [`EGraph`](@ref). See
 the [egg paper](https://dl.acm.org/doi/pdf/10.1145/3434304)
 for more details.
 """
-function rebuild_memo!(g::EGraph)
-  empty!(g.memo)
-  for (eclass_id, eclass) in g.classes
-    for n in eclass.nodes
-      g.memo[n] = eclass_id.val
-    end
-  end
-end
-
 function rebuild!(g::EGraph; should_check_memo = false, should_check_analysis = false)
   n_unions = process_unions!(g)
   rebuild_classes!(g)
-  # rebuild_memo! is only needed when merges occurred: canonicalize! modifies VecExpr
-  # hashes in-place, invalidating Dict bucket positions for those entries.
-  n_unions > 0 && rebuild_memo!(g)
   @assert !should_check_memo || check_memo(g)
   @assert !should_check_analysis || check_analysis(g)
   g.clean = true

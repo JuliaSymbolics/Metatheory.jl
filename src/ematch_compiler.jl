@@ -402,23 +402,24 @@ function bind_segment_expr(
   seg_matches_sym = Symbol(seg_offset_sym, :_matches)
 
   # Assignment expressions for fixed prefix children:
-  #   σ[fixed_addr_range[i]] = n.data[VECEXPR_META_LENGTH + i]  for i in 1:n_prefix
+  #   σ[fixed_addr_range[i]] = n[VECEXPR_META_LENGTH + i]  for i in 1:n_prefix
   prefix_assigns = [
-    :($(Symbol(:σ, fixed_addr_range[i])) = n.data[$(VECEXPR_META_LENGTH + i)])
+    :($(Symbol(:σ, fixed_addr_range[i])) = n[$(VECEXPR_META_LENGTH + i)])
     for i in 1:n_prefix
   ]
 
   # Assignment expressions for fixed suffix children (from end of e-node):
-  #   σ[fixed_addr_range[n_prefix+i]] = n.data[length(n.data) - (n_suffix - i)]
-  #   i=1,n_suffix=1 → n.data[length-0] = last child  ✓
-  #   i=1,n_suffix=2 → n.data[length-1] = penultimate  ✓
+  #   σ[fixed_addr_range[n_prefix+i]] = n[length(n) - (n_suffix - i)]
+  #   i=1,n_suffix=1 → n[length-0] = last child  ✓
+  #   i=1,n_suffix=2 → n[length-1] = penultimate  ✓
   suffix_assigns = [
-    :($(Symbol(:σ, fixed_addr_range[n_prefix + i])) = n.data[length(n.data) - $(n_suffix - i)])
+    :($(Symbol(:σ, fixed_addr_range[n_prefix + i])) = n[length(n) - $(n_suffix - i)])
     for i in 1:n_suffix
   ]
 
   # Segment data loop: children at positions n_prefix+1 .. arity-n_suffix (1-indexed).
-  # In n.data those are indices VECEXPR_META_LENGTH+n_prefix+1 .. length(n.data)-n_suffix.
+  # In n those are indices VECEXPR_META_LENGTH+n_prefix+1 .. length(n)-n_suffix,
+  # and n is found in n.data after position n.offset.
   seg_start_data_idx = VECEXPR_META_LENGTH + n_prefix + 1
 
   quote
@@ -451,7 +452,7 @@ function bind_segment_expr(
       $(seg_matches_sym) = n_matches
       let seg_len = v_arity(n) - $n_min
         push!(seg_buf, UInt64(seg_len))
-        Metatheory.push_many!(seg_buf, n.data, $seg_start_data_idx, length(n.data) - $n_suffix)
+        Metatheory.push_many!(seg_buf, n.data, n.offset + $seg_start_data_idx, n.offset + length(n) - $n_suffix)
       end
 
       # Assign fixed suffix children (read from end of data array)
