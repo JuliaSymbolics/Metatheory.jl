@@ -9,7 +9,7 @@ using Metatheory.Rules
 using Metatheory.VecExprModule
 
 using Metatheory: alwaystrue, cleanast, UNDEF_ID_VEC, maybe_quote_operation, same_constant, pattern_flags
-using Metatheory: OptBuffer, truncate!, Workspace, scratch_node!
+using Metatheory: OptBuffer, truncate!, Workspace, scratch_node!, foreach_ground_term
 
 import Metatheory: to_expr
 

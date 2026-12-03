@@ -18,11 +18,30 @@ struct Extractor{G<:EGraph,CostFun,Cost}
   best::Vector{Int}
 end
 
-function Extractor(g::EGraph, cost_function, cost_type::Type = Float64)
+function Extractor(g::EGraph, cost_function, ::Type{Cost} = Float64) where {Cost}
   n = length(g.uf)
-  extractor = Extractor{typeof(g),typeof(cost_function),cost_type}(g, cost_function, Vector{cost_type}(undef, n), zeros(Int, n))
+  extractor = Extractor{typeof(g),typeof(cost_function),Cost}(g, cost_function, Vector{Cost}(undef, n), zeros(Int, n))
   find_costs!(extractor)
   extractor
+end
+
+"""
+    enode_cost(cost_function, n::VecExpr, op, costs)
+
+Call the cost function on e-node `n`. The operation of an e-node can be any
+Julia object, and calling a function with an argument whose type is not known
+is a dynamic dispatch, which allocates the e-node and the cost. The types of
+operation that are found most often are checked here, so that those calls are
+direct.
+"""
+@inline function enode_cost(cost_function::F, n::VecExpr, @nospecialize(op), costs) where {F}
+  if op isa Symbol
+    cost_function(n, op, costs)
+  elseif op isa Int
+    cost_function(n, op, costs)
+  else
+    cost_function(n, op, costs)
+  end
 end
 
 # TODO check if infinite cost?
@@ -102,7 +121,7 @@ function find_costs!(extractor::Extractor{G,CF,CT}) where {G,CF,CT}
         for child_id in v_children(n)
           push!(child_costs, costs[child_id])
         end
-        cost::CT = extractor.cost_function(n, get_constant(g, v_head(n)), child_costs)
+        cost::CT = enode_cost(extractor.cost_function, n, get_constant(g, v_head(n)), child_costs)
         if cost < min_cost || (cost == min_cost && min_cost_node_idx != 0 && enode_precedes(n, nodes[min_cost_node_idx]))
           min_cost = cost
           min_cost_node_idx = idx

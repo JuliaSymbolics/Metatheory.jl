@@ -8,7 +8,10 @@ no scratch memory of their own, so the same theory can be used to saturate
 different e-graphs from different tasks at the same time.
 """
 mutable struct Workspace
-  "Backtracking stack of the e-matching virtual machine."
+  """
+  Backtracking stack of the e-matching virtual machine: the instructions to go
+  back to. An e-matcher uses one entry for each of its instructions.
+  """
   const stack::OptBuffer{UInt16}
   """
   Matches found by the search phase and consumed by the apply phase. A match is
@@ -22,6 +25,12 @@ mutable struct Workspace
   const segments::OptBuffer{UInt64}
   "E-class ids of the children of the e-nodes being instantiated."
   const ids::OptBuffer{UInt64}
+  """
+  E-class ids of the ground terms of the pattern being searched: the terms
+  without variables are looked up once before searching a pattern, and not in
+  every e-class where the pattern is searched.
+  """
+  const ground_ids::OptBuffer{UInt64}
   "Scratch e-nodes, one for each arity: `nodes[arity + 1]`."
   const nodes::Vector{VecExpr}
   "Ids, in the e-graph being saturated, of the constants of each rule of the theory."
@@ -36,6 +45,7 @@ Workspace() = Workspace(
   OptBuffer{UInt16}(64),
   OptBuffer{UInt64}(1024),
   OptBuffer{UInt64}(64),
+  OptBuffer{UInt64}(16),
   OptBuffer{UInt64}(16),
   VecExpr[],
   Vector{Id}[],

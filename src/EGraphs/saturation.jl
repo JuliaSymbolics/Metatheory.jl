@@ -71,18 +71,21 @@ function cached_ids(g::EGraph, p::Pat, ws::Workspace)::Vector{Id}
   elseif p.head isa Pat
     sorted_class_ids(g)
   elseif p.has_segment_children
-    # EXPENSIVE: O(eclasses × nodes) scan — segment patterns match any arity so
+    # EXPENSIVE: O(eclasses) scan — segment patterns match any arity so
     # the arity-indexed classes_by_op cache cannot be used.
     name_id = ws.constants[p.name_slot]
     flags = pattern_flags(p)
     ids = Id[]
-    for class_id in sorted_class_ids(g)
-      eclass = g.classes[IdKey(class_id)]
-      for n in eclass.nodes
-        if v_flags(n) == flags && v_signature_op(v_signature(n)) == name_id
-          push!(ids, class_id)
+    for (key, eclass) in g.classes
+      # The e-nodes with the same operation are next to each other
+      nodes = eclass.nodes
+      i = first_with_signature(nodes, v_make_signature(name_id, 0))
+      while i <= length(nodes) && v_signature_op(v_signature(nodes[i])) == name_id
+        if v_flags(nodes[i]) == flags
+          push!(ids, key.val)
           break
         end
+        i += 1
       end
     end
     ids
@@ -113,17 +116,38 @@ function can_match(g::EGraph, p::Pat, ws::Workspace)::Bool
 end
 
 """
+    lookup_ground_terms!(ws::Workspace, g::EGraph, p::Pat)::Bool
+
+Find the e-classes of the ground terms of pattern `p`, the terms without
+pattern variables, and leave their ids in `ws.ground_ids` for the e-matcher of
+`p`. Returns `false` if `g` does not have one of them: `p` has no match then.
+
+This is done once before searching `p`, not in every e-class where `p` is
+searched.
+"""
+function lookup_ground_terms!(ws::Workspace, g::EGraph, p::Pat)::Bool
+  ground_ids = ws.ground_ids
+  empty!(ground_ids)
+  foreach_ground_term(term -> push!(ground_ids, lookup_pat(g, term, ws)), p)
+  !any(iszero, ground_ids)
+end
+
+"""
     ematch(g::EGraph, rule::RewriteRule, id::Id)::Int
 
 Search the e-class `id` of `g` for the left-hand side of `rule` and return the
 number of matches. This is meant for inspecting and testing rules: equality
 saturation ([`saturate!`](@ref)) is what applies rules to an e-graph.
+
+The e-graph is rebuilt if it needs to be.
 """
 function ematch(g::EGraph, rule::RewriteRule, id::Id)::Int
+  g.clean || rebuild!(g)
   ws = Workspace()
   bind_theory!(ws, g, RewriteRule[rule])
   ws.constants = ws.rule_constants[1]
-  rule.ematcher_left!(g, 1, id, ws)
+  lookup_ground_terms!(ws, g, rule.left) || return 0
+  rule.ematcher_left!(g, 1, find(g, id), ws)
 end
 
 """
@@ -169,6 +193,7 @@ function search_pattern!(
 )::Int where {F}
   n_matches = 0
   can_match(g, pattern, ws) || return n_matches
+  lookup_ground_terms!(ws, g, pattern) || return n_matches
   for id in cached_ids(g, pattern, ws)
     cansearch(scheduler, rule_idx, id) || continue
     n_matches >= limit && break
@@ -498,6 +523,9 @@ function eqsat_step!(
 )
 
   setiter!(scheduler, curr_iter)
+
+  # Rules are searched in a rebuilt e-graph: e-matchers rely on its invariants
+  g.clean || rebuild!(g)
 
   n_ids = length(g.uf)
 

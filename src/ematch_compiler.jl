@@ -79,8 +79,13 @@ Compile pattern `p` to the definition of a function, the e-matcher of the patter
 
 It searches the e-class `root_id` of `g` for the pattern and returns the number
 of matches, appending one record per match to `ws.matches`. It returns as soon
-as `ws.limit` matches were found. All scratch memory is taken from `ws`, where
-`ws.constants` must hold the ids, in `g`, of the constants of the rule.
+as `ws.limit` matches were found.
+
+The e-graph must be rebuilt, and `root_id` the id of one of its e-classes: an
+e-matcher relies on the e-nodes being canonical and sorted by signature. All
+scratch memory is taken from `ws`, where `ws.constants` must hold the ids, in
+`g`, of the constants of the rule and `ws.ground_ids` the e-classes of the
+ground terms of the pattern (see `EGraphs.lookup_ground_terms!`).
 
 The constants of `p` must have been indexed with `Patterns.index_constants!`.
 """
@@ -88,7 +93,12 @@ function ematch_compile(p, pvars, direction)
   # Create the compiler state with the right number of pattern variables
   state = EMatchCompilerState(; patvar_to_addr = fill(-1, length(pvars)))
 
-  ematch_compile_ground!(p, state, 1)
+  # The e-classes of the ground terms are found before the e-matcher is called.
+  # They are the first σ variables.
+  foreach_ground_term(p) do term
+    state.ground_terms_to_addr[term] = state.memsize
+    state.memsize += 1
+  end
 
   state.first_nonground = state.memsize
   state.memsize += 1
@@ -105,6 +115,8 @@ function ematch_compile(p, pvars, direction)
   # literal_id locals: only for non-segment patvars (addr > 0)
   literal_id_decls = [:($(Symbol(:literal_id, i)) = UInt64(0)) for i in state.patvar_to_addr if i > 0]
 
+  n_ground = state.first_nonground - 1
+
   quote
     function ($(gensym("ematcher")))(
       g::$(Metatheory.EGraphs.EGraph),
@@ -112,13 +124,15 @@ function ematch_compile(p, pvars, direction)
       root_id::$(Metatheory.Id),
       ws::$(Metatheory.Workspace),
     )::Int
-      stack = ws.stack
       ematch_buffer = ws.matches
       seg_buf = ws.segments
       match_limit = ws.limit
       # The ids, in this e-graph, of the constants of the pattern
       constants = ws.constants
       $([:($(Symbol(:constant_, slot)) = constants[$slot]) for slot in state.constant_slots]...)
+      # The e-classes of the ground terms of the pattern
+      ground_ids = ws.ground_ids
+      length(ground_ids) == $n_ground || error("the ground terms of the pattern were not looked up")
       # Initialize σ variables (e-classes memory) and enode iteration indexes
       $(make_memory(state.memsize, state.first_nonground)...)
       # Each node in the pattern can store an index of an enode to iterate the e-classes
@@ -133,10 +147,13 @@ function ematch_compile(p, pvars, direction)
       # Bit i set when pattern variable i is bound to a literal (not to an e-class id).
       isliteral_bitvec = UInt64(0)
 
-      # Instruction 0 is used to return when  the backtracking stack is empty.
+      # The backtracking stack holds the instructions to go back to. An
+      # instruction is on the stack at most once, so its size is known. It starts
+      # with instruction 0, which is used to return when the stack is empty.
+      stack = resize!(ws.stack, $(length(state.program) + 1)).mem
+      stack_top = 1
+      @inbounds stack[1] = 0x0000
       # We start from 1.
-      empty!(stack)
-      push!(stack, 0x0000)
       pc = 0x0001
 
       # We goto this label when:
@@ -152,7 +169,8 @@ function ematch_compile(p, pvars, direction)
       $(build_dispatch_chain(state.program))
 
       @label backtrack
-      pc = pop!(stack)
+      pc = @inbounds stack[stack_top]
+      stack_top -= 1
 
       @goto compute
 
@@ -161,39 +179,50 @@ function ematch_compile(p, pvars, direction)
   end
 end
 
+"An instruction goes on the backtracking stack when it has other e-nodes to try."
+push_pc_expr() = quote
+  stack_top += 1
+  @inbounds stack[stack_top] = pc
+end
+
 
 """
 Create a vector of assignment expressions in the form of
 `σi = 0x0000000000000000` where `i`` is a number from 1 to n.
-If `i == first_nonground`, create an expression `σi = root_id`,
-where root_id is a parameter of the ematching function, defined
-in scope.
+The first σ variables are the e-classes of the ground terms of the pattern,
+read from `ground_ids`. If `i == first_nonground`, create an expression
+`σi = root_id`, where root_id is a parameter of the ematching function,
+defined in scope.
 """
-make_memory(n, first_nonground) = [:($(Symbol(:σ, i)) = $(i == first_nonground ? :root_id : Id(0))) for i in 1:n]
+function make_memory(n, first_nonground)
+  map(1:n) do i
+    value = i < first_nonground ? :(ground_ids[$i]) : (i == first_nonground ? :root_id : Id(0))
+    :($(Symbol(:σ, i)) = $value)
+  end
+end
 
 # ==============================================================
-# Ground Term E-Matchers
-# A ground term has no pattern variables: it is matched once via `lookup_pat` and stored in σ.
+# Ground Terms
+# A ground term has no pattern variables: it can only match the e-class that represents it.
 # ==============================================================
 
-# Ground e-matchers
-function ematch_compile_ground!(pat::Pat, state::EMatchCompilerState, addr::Int)
-  # Don't compile non-ground terms as ground terms
-  pat.type === PAT_VARIABLE || pat.type === PAT_SEGMENT || haskey(state.ground_terms_to_addr, pat) && return nothing
+"""
+    foreach_ground_term(f, p::Pat)
 
-  if pat.isground
-    # Remember that it has been searched and its stored in σaddr
-    state.ground_terms_to_addr[pat] = addr
-    # Add the lookup instruction to the program
-    push!(state.program, lookup_expr(addr, pat))
-    # Memory needs one more register
-    state.memsize += 1
-  elseif pat.type === PAT_EXPR
-    # Search for ground patterns in the children.
-    for child_p in pat.children
-      ematch_compile_ground!(child_p, state, state.memsize)
+Call `f` on the ground terms of pattern `p`: its largest subterms without
+pattern variables. The e-matcher of `p` expects their e-classes in this order.
+"""
+function foreach_ground_term(f::F, p::Pat) where {F}
+  if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
+    # Not a ground term
+  elseif p.isground
+    f(p)
+  elseif p.type === PAT_EXPR
+    for child in p.children
+      foreach_ground_term(f, child)
     end
   end
+  nothing
 end
 
 # ==============================================================
@@ -342,37 +371,41 @@ end
 # Actual Instructions
 # ==============================================================
 
+"""
+Bind instruction for a PAT_EXPR: try the e-nodes of the e-class in σ`addr`
+that have the operation and the number of children of the pattern, one for
+each time the instruction is entered. They are next to each other, because the
+e-nodes of an e-class are sorted by signature.
+"""
 function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange)
   @assert p.type === PAT_EXPR
   head_id = constant_sym!(state, p.head_slot)
   name_id = constant_sym!(state, p.name_slot)
+  enode_idx = Symbol(:enode_idx, addr)
   quote
-    eclass = g[$(Symbol(:σ, addr))]
-    eclass_length = length(eclass.nodes)
-    if $(Symbol(:enode_idx, addr)) <= eclass_length
-      push!(stack, pc)
+    nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
+    signature = v_make_signature($name_id, $(arity(p)))
+    # Entering the instruction after it tried every e-node: find the first one
+    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+    if $enode_idx <= length(nodes)
+      n = @inbounds nodes[$enode_idx]
+      if v_signature(n) === signature
+        $(push_pc_expr())
+        $enode_idx += 1
 
-      n = @inbounds eclass.nodes[$(Symbol(:enode_idx, addr))]
+        # When this node does not match, backtracking tries the next one.
+        v_flags(n) === $(pattern_flags(p)) || @goto backtrack
+        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
 
-      v_flags(n) === $(pattern_flags(p)) || @goto $(Symbol(:skip_node, addr))
-      v_signature(n) === v_make_signature($name_id, $(arity(p))) || @goto $(Symbol(:skip_node, addr))
-      v_head(n) === $head_id || (v_head(n) === $name_id || @goto $(Symbol(:skip_node, addr)))
-
-      # Node has matched.
-      $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
-      pc += 0x0001
-      $(Symbol(:enode_idx, addr)) += 1
-      @goto compute
-
-      @label $(Symbol(:skip_node, addr))
-      # This node did not match. Try next node and backtrack.
-      $(Symbol(:enode_idx, addr)) += 1
-      @goto backtrack
+        # Node has matched.
+        $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
+        pc += 0x0001
+        @goto compute
+      end
     end
 
-
-    # # Restart from first option
-    $(Symbol(:enode_idx, addr)) = 1
+    # No e-node is left. Restart from the first option
+    $enode_idx = 1
     @goto backtrack
   end
 end
@@ -389,8 +422,8 @@ meantime: every match produced since refers to it. `seg_offset` is the offset
 of the segment written by this instruction (`typemax(UInt64)` if none) and
 `seg_offset_matches` the number of matches found when it was written.
 
-# EXPENSIVE: this instruction iterates all e-nodes in an e-class and writes to the segment buffer.
-# Called once per candidate e-class per iteration. Cost is proportional to eclass size.
+The e-nodes with the operation of the pattern are next to each other in the
+e-class, by increasing number of children.
 """
 function bind_segment_expr(
   state::EMatchCompilerState,
@@ -400,6 +433,7 @@ function bind_segment_expr(
   head_id = constant_sym!(state, p.head_slot)
   name_id = constant_sym!(state, p.name_slot)
   seg_matches_sym = Symbol(seg_offset_sym, :_matches)
+  enode_idx = Symbol(:enode_idx, addr)
 
   # Assignment expressions for fixed prefix children:
   #   σ[fixed_addr_range[i]] = n[VECEXPR_META_LENGTH + i]  for i in 1:n_prefix
@@ -429,44 +463,46 @@ function bind_segment_expr(
       Metatheory.truncate!(seg_buf, Int($(seg_offset_sym)))
     end
 
-    eclass = g[$(Symbol(:σ, addr))]
-    eclass_length = length(eclass.nodes)
-    if $(Symbol(:enode_idx, addr)) <= eclass_length
-      push!(stack, pc)
+    nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
+    # Entering the instruction after it tried every e-node: find the first one
+    # with the operation, and enough children
+    if $enode_idx == 1
+      $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, v_make_signature($name_id, $n_min))
+    end
+    if $enode_idx <= length(nodes)
+      n = @inbounds nodes[$enode_idx]
+      if v_signature_op(v_signature(n)) === $name_id
+        $(push_pc_expr())
+        $enode_idx += 1
 
-      n = @inbounds eclass.nodes[$(Symbol(:enode_idx, addr))]
-      $(Symbol(:enode_idx, addr)) += 1
+        # Check flags, operation, and minimum required arity.
+        # When this node does not match, backtracking tries the next one.
+        v_flags(n) === $(pattern_flags(p)) || @goto backtrack
+        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+        v_arity(n) >= $n_min || @goto backtrack
 
-      # Check flags, operation, and minimum required arity
-      v_flags(n) === $(pattern_flags(p)) || @goto $(Symbol(:skip_seg_node, addr))
-      v_signature_op(v_signature(n)) === $name_id || @goto $(Symbol(:skip_seg_node, addr))
-      v_head(n) === $head_id || (v_head(n) === $name_id || @goto $(Symbol(:skip_seg_node, addr)))
-      v_arity(n) >= $n_min || @goto $(Symbol(:skip_seg_node, addr))
+        # Assign fixed prefix children
+        $(prefix_assigns...)
 
-      # Assign fixed prefix children
-      $(prefix_assigns...)
+        # Remember where the segment is, then write [seg_len, child_ids...] to the segment buffer.
+        # Uses push_many! for a single unsafe_copyto! instead of per-element pushes.
+        $(seg_offset_sym) = UInt64(length(seg_buf))
+        $(seg_matches_sym) = n_matches
+        let seg_len = v_arity(n) - $n_min
+          push!(seg_buf, UInt64(seg_len))
+          Metatheory.push_many!(seg_buf, n.data, n.offset + $seg_start_data_idx, n.offset + length(n) - $n_suffix)
+        end
 
-      # Remember where the segment is, then write [seg_len, child_ids...] to the segment buffer.
-      # Uses push_many! for a single unsafe_copyto! instead of per-element pushes.
-      $(seg_offset_sym) = UInt64(length(seg_buf))
-      $(seg_matches_sym) = n_matches
-      let seg_len = v_arity(n) - $n_min
-        push!(seg_buf, UInt64(seg_len))
-        Metatheory.push_many!(seg_buf, n.data, n.offset + $seg_start_data_idx, n.offset + length(n) - $n_suffix)
+        # Assign fixed suffix children (read from end of data array)
+        $(suffix_assigns...)
+
+        pc += 0x0001
+        @goto compute
       end
-
-      # Assign fixed suffix children (read from end of data array)
-      $(suffix_assigns...)
-
-      pc += 0x0001
-      @goto compute
-
-      @label $(Symbol(:skip_seg_node, addr))
-      @goto backtrack
     end
 
     # All nodes exhausted: reset enode index and sentinel for clean re-entry.
-    $(Symbol(:enode_idx, addr)) = 1
+    $enode_idx = 1
     $(seg_offset_sym) = typemax(UInt64)
     @goto backtrack
   end
@@ -485,7 +521,7 @@ for which `predicate(g, eclass)` holds.
 """
 function check_var_expr(addr::Int, predicate::Function, idx::Int64)
   quote
-    eclass = g[$(Symbol(:σ, addr))]
+    eclass = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr)))
     if ($predicate)(g, eclass)
       pc += 0x0001
       @goto compute
@@ -501,38 +537,41 @@ and a predicate checking a type `T`, iterates an e-class stored in the e-graph `
 pattern-matcher local variable `σaddr`, and matches if the
 e-class contains at least a literal that is of type `T`. The variable is bound
 to the literal: one match is produced for each such literal in the e-class.
+
+The literals are the first e-nodes of an e-class: their signature is `0`.
 """
 function check_var_expr(addr::Int, predicate::Base.Fix2{typeof(isa),<:Type}, idx::Int64)
+  enode_idx = Symbol(:enode_idx, addr)
   quote
-    eclass = g[$(Symbol(:σ, addr))]
-    eclass_length = length(eclass.nodes)
-    if $(Symbol(:enode_idx, addr)) <= eclass_length
-      push!(stack, pc)
-      n = @inbounds eclass.nodes[$(Symbol(:enode_idx, addr))]
+    nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
+    if $enode_idx <= length(nodes)
+      n = @inbounds nodes[$enode_idx]
+      if iszero(v_signature(n))
+        $(push_pc_expr())
+        $enode_idx += 1
 
-      if !v_isexpr(n)
-        h = v_head(n)
-        hn = Metatheory.EGraphs.get_constant(g, h)
-        if $(predicate)(hn)
-          $(Symbol(:enode_idx, addr)) += 1
-          $(Symbol(:literal_id, addr)) = h
-          isliteral_bitvec = v_bitvec_set(isliteral_bitvec, $idx)
-          pc += 0x0001
-          @goto compute
+        if !v_isexpr(n)
+          h = v_head(n)
+          hn = Metatheory.EGraphs.get_constant(g, h)
+          if $(predicate)(hn)
+            $(Symbol(:literal_id, addr)) = h
+            isliteral_bitvec = v_bitvec_set(isliteral_bitvec, $idx)
+            pc += 0x0001
+            @goto compute
+          end
         end
-      end
 
-      # This node did not match. Try next node; clear stale literal state for this variable.
-      isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
-      $(Symbol(:literal_id, addr)) = UInt64(0)
-      $(Symbol(:enode_idx, addr)) += 1
-      @goto backtrack
+        # This node did not match. Try next node; clear stale literal state for this variable.
+        isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
+        $(Symbol(:literal_id, addr)) = UInt64(0)
+        @goto backtrack
+      end
     end
 
     # Restart from first option
     isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
     $(Symbol(:literal_id, addr)) = UInt64(0)
-    $(Symbol(:enode_idx, addr)) = 1
+    $enode_idx = 1
     @goto backtrack
   end
 end
@@ -554,21 +593,8 @@ function check_eq_expr(addr_a::Int, addr_b::Int)
   end
 end
 
-function lookup_expr(addr::Int, p::Pat)
-  @assert p.type === PAT_EXPR || p.type === PAT_LITERAL
-  quote
-    ecid = Metatheory.EGraphs.lookup_pat(g, $p, ws)
-    if ecid > 0
-      $(Symbol(:σ, addr)) = ecid
-      pc += 0x0001
-      @goto compute
-    end
-    @goto backtrack
-  end
-end
-
 """
-Yield instruction: push one match record to the match buffer.
+Yield instruction: append one match record to the match buffer.
 
 Record layout (N = number of patvars):
   [root_id, signed_rule_idx, isliteral_bitvec, binding_1, ..., binding_N]
@@ -578,25 +604,25 @@ For segment patvars: binding_i = offset into the segment buffer where
   [seg_len, child_id_1, ..., child_id_seg_len] is stored.
 """
 function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol}, direction::Int)
-  push_exprs = map(enumerate(patvar_to_addr)) do (i, addr)
+  bindings = map(enumerate(patvar_to_addr)) do (i, addr)
     if addr == -2
-      # Segment patvar: push the buffer offset stored in the local seg_offset symbol
-      seg_sym = segment_patvar_syms[i]
-      :(push!(ematch_buffer, $(seg_sym)))
+      # Segment patvar: the buffer offset stored in the local seg_offset symbol
+      segment_patvar_syms[i]
     else
-      # Regular patvar: push e-class ID or the id of the literal
-      :(push!(
-        ematch_buffer,
-        v_bitvec_check(isliteral_bitvec, $i) ? $(Symbol(:literal_id, addr)) : $(Symbol(:σ, addr)),
-      ))
+      # Regular patvar: e-class ID or the id of the literal
+      :(v_bitvec_check(isliteral_bitvec, $i) ? $(Symbol(:literal_id, addr)) : $(Symbol(:σ, addr)))
     end
   end
   quote
-    push!(ematch_buffer, root_id)
-    push!(ematch_buffer, reinterpret(UInt64, rule_idx * $direction))
-    push!(ematch_buffer, isliteral_bitvec)
+    match_start = length(ematch_buffer)
+    match = resize!(ematch_buffer, match_start + $(3 + length(bindings))).mem
+    @inbounds begin
+      match[match_start + 1] = root_id
+      match[match_start + 2] = reinterpret(UInt64, rule_idx * $direction)
+      match[match_start + 3] = isliteral_bitvec
+      $([:(match[match_start + $(3 + i)] = $binding) for (i, binding) in enumerate(bindings)]...)
+    end
 
-    $(push_exprs...)
     n_matches += 1
     n_matches >= match_limit && return n_matches
     @goto backtrack

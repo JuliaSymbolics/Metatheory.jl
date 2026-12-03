@@ -71,6 +71,30 @@ Base.size(nodes::ClassNodes) = size(nodes.ids)
 Base.IndexStyle(::Type{ClassNodes}) = IndexLinear()
 Base.@propagate_inbounds Base.getindex(nodes::ClassNodes, i::Int) = nodes.memory[nodes.ids[i]]
 
+"""
+    first_with_signature(nodes::ClassNodes, signature::Id)::Int
+
+The index of the first e-node of an e-class whose signature is not less than
+`signature`, or `length(nodes) + 1` if there is none. The e-nodes of the
+e-classes of a rebuilt e-graph are sorted by signature: literals first, then
+the e-nodes with the same operation next to each other, by number of children.
+"""
+@inline function first_with_signature(nodes::ClassNodes, signature::Id)::Int
+  memory = nodes.memory
+  ids = nodes.ids
+  lo = 1
+  hi = length(ids) + 1
+  @inbounds while lo < hi
+    mid = (lo + hi) >>> 1
+    if v_signature(memory[ids[mid]]) < signature
+      lo = mid + 1
+    else
+      hi = mid
+    end
+  end
+  lo
+end
+
 const HASHCONS_ID_BITS = 32
 const HASHCONS_ID_MASK = (Id(1) << HASHCONS_ID_BITS) - Id(1)
 

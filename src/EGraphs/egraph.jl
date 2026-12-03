@@ -125,6 +125,72 @@ Base.hash(a::IdKey, h::UInt) = xor(a.val, h)
 Base.:(==)(a::IdKey, b::IdKey) = a.val == b.val
 
 """
+    ClassTable{D}
+
+The e-classes of an e-graph by id. The ids of an e-graph are the integers from
+`1` to their number, so this dictionary is a vector: finding an e-class is one
+memory access. Its entries are iterated by increasing id.
+"""
+mutable struct ClassTable{D} <: AbstractDict{IdKey,EClass{D}}
+  const slots::Vector{Union{Nothing,EClass{D}}}
+  count::Int
+end
+
+ClassTable{D}() where {D} = ClassTable{D}(Union{Nothing,EClass{D}}[], 0)
+
+Base.length(table::ClassTable) = table.count
+
+@inline function Base.get(table::ClassTable, key::IdKey, default)
+  slots = table.slots
+  (key.val - one(Id)) < (length(slots) % Id) || return default
+  eclass = @inbounds slots[key.val]
+  eclass === nothing ? default : eclass
+end
+
+@inline function Base.getindex(table::ClassTable{D}, key::IdKey)::EClass{D} where {D}
+  eclass = get(table, key, nothing)
+  eclass === nothing && throw(KeyError(key))
+  eclass
+end
+
+Base.haskey(table::ClassTable, key::IdKey) = get(table, key, nothing) !== nothing
+
+function Base.setindex!(table::ClassTable{D}, eclass::EClass{D}, key::IdKey) where {D}
+  slots = table.slots
+  i = Int(key.val)
+  while length(slots) < i
+    push!(slots, nothing)
+  end
+  @inbounds slots[i] === nothing && (table.count += 1)
+  @inbounds slots[i] = eclass
+  table
+end
+
+function Base.delete!(table::ClassTable, key::IdKey)
+  if haskey(table, key)
+    @inbounds table.slots[key.val] = nothing
+    table.count -= 1
+  end
+  table
+end
+
+function Base.pop!(table::ClassTable, key::IdKey)
+  eclass = table[key]
+  delete!(table, key)
+  eclass
+end
+
+function Base.iterate(table::ClassTable{D}, i::Int = 1) where {D}
+  slots = table.slots
+  while i <= length(slots)
+    eclass = @inbounds slots[i]
+    eclass === nothing || return (Pair{IdKey,EClass{D}}(IdKey(i % Id), eclass), i + 1)
+    i += 1
+  end
+  nothing
+end
+
+"""
 Key of the table of constants of an e-graph. Two constants are the same when
 [`Metatheory.same_constant`](@ref) says so: same type and `isequal`.
 """
@@ -184,9 +250,9 @@ mutable struct EGraph{ExpressionType,Analysis}
   """
   map from eclass id to eclasses
 
-  The `(root id) --> e-class` mapping.
+  The `(root id) --> e-class` mapping, see [`ClassTable`](@ref).
   """
-  classes::Dict{IdKey,EClass{Analysis}}
+  classes::ClassTable{Analysis}
 
   """
   the memory shared by all the e-nodes of the e-graph
@@ -233,10 +299,18 @@ mutable struct EGraph{ExpressionType,Analysis}
   """
   root::Id
 
-  "a cache mapping signatures (function symbols and their arity) to e-classes that contain e-nodes with that function symbol."
+  """
+  an index mapping signatures (function symbols and their arity) to the sorted ids of the e-classes that contain e-nodes with that signature.
+
+  It is built by [`rebuild!`](@ref): it only covers the whole e-graph when the e-graph is `clean`.
+  """
   classes_by_op::Dict{IdKey,Vector{Id}}
 
-  "do we need to do extra work in order to re-establish the e-graph invariants"
+  """
+  do we need to do extra work in order to re-establish the e-graph invariants
+
+  An e-graph is clean after [`rebuild!`](@ref), until an e-node is added or two e-classes are merged.
+  """
   clean::Bool
 
   "If we use global buffers we may need to lock. Defaults to false."
@@ -245,6 +319,13 @@ mutable struct EGraph{ExpressionType,Analysis}
 
   "Stack where [`addexpr!`](@ref) builds the e-nodes of a term before adding them."
   scratch::OptBuffer{Id}
+
+  """
+  Ids of the e-classes whose e-nodes changed since the e-graph was rebuilt:
+  the new e-classes and the ones that were merged. [`rebuild!`](@ref) only
+  looks at these.
+  """
+  touched::Vector{Id}
 end
 
 
@@ -253,12 +334,11 @@ end
 Construct an EGraph from a starting symbolic expression `expr`.
 """
 function EGraph{ExpressionType,Analysis}(; needslock::Bool = false) where {ExpressionType,Analysis}
-  classes = Dict{IdKey,EClass{Analysis}}(); sizehint!(classes, 64)
   constants = Constants()
   classes_by_op = Dict{IdKey,Vector{Id}}(); sizehint!(classes_by_op, 32)
   EGraph{ExpressionType,Analysis}(
     UnionFind(),
-    classes,
+    ClassTable{Analysis}(),
     ENodeMemory(),
     Hashcons(),
     constants,
@@ -270,6 +350,7 @@ function EGraph{ExpressionType,Analysis}(; needslock::Bool = false) where {Expre
     needslock,
     ReentrantLock(),
     OptBuffer{Id}(64),
+    Id[],
   )
 end
 EGraph(; kwargs...) = EGraph{Expr,Nothing}(; kwargs...)
@@ -287,13 +368,14 @@ EGraph(e; kwargs...) = EGraph{typeof(e),Nothing}(e; kwargs...)
 """
     sorted_class_ids(g::EGraph) -> Vector{Id}
 
-Return e-class ids in deterministic order. `Dict` iteration order is not stable
-across Julia versions or runs; use this wherever saturation or extraction would
-otherwise depend on `keys(g.classes)`.
+The ids of the e-classes of `g`, in increasing order.
 """
 function sorted_class_ids(g::EGraph)::Vector{Id}
-  ids = Id[k.val for k in keys(g.classes)]
-  sort!(ids)
+  ids = Id[]
+  sizehint!(ids, length(g.classes))
+  for (key, _) in g.classes
+    push!(ids, key.val)
+  end
   ids
 end
 
@@ -424,12 +506,6 @@ function lookup(g::EGraph, n::VecExpr)::Id
 end
 
 
-function add_class_by_op(g::EGraph, n, eclass_id)
-  key = IdKey(v_signature(n))
-  vec = get!(g.classes_by_op, key) do; Vector{Id}(); end
-  push!(vec, eclass_id)
-end
-
 """
     add!(g::EGraph, n::VecExpr)::Id
 
@@ -454,9 +530,11 @@ function add!(g::EGraph{ExpressionType,Analysis}, n::VecExpr)::Id where {Express
     push!(g.classes[IdKey(c_id)].parents, id)
   end
 
-  add_class_by_op(g, n, id)
   eclass = EClass{Analysis}(id, ClassNodes(nodes, Id[id]), Id[], make(g, nodes[id]))
   g.classes[IdKey(id)] = eclass
+  # The e-class is not in `classes_by_op` until the e-graph is rebuilt
+  push!(g.touched, id)
+  g.clean = false
   modify!(g, eclass)
 
   return id
@@ -555,6 +633,7 @@ function Base.union!(
   end
 
   union!(g.uf, id_1.val, id_2.val)
+  push!(g.touched, id_1.val, id_2.val)
 
   eclass_2 = pop!(g.classes, id_2)::EClass
   eclass_1 = g.classes[id_1]::EClass
@@ -591,41 +670,80 @@ function in_same_class(g::EGraph, ids::Id...)::Bool
 end
 
 
-function rebuild_classes!(g::EGraph)
-  for v in values(g.classes_by_op)
-    empty!(v)
-  end
+"""
+    canonical_class(g::EGraph, id::Id)
 
-  nodes = g.nodes
-  for (eclass_id, eclass) in g.classes
-    # The e-nodes are canonical once the pending unions are processed. What is
-    # left to do is dropping the ones that became equal to another e-node.
-    ids = eclass.nodes.ids
-    filter!(id -> !isduplicate(nodes[id]), ids)
-    sort!(ids, by = id -> v_hash(nodes[id]))
+The e-class with id `id`. Unlike `g[id]`, this does not look for the e-class
+that `id` was merged into: `id` must be the id of an e-class of `g`, as are
+all the ids found in the e-nodes of a rebuilt e-graph.
+"""
+@inline canonical_class(g::EGraph, id::Id) = g.classes[IdKey(id)]
 
-    for n in eclass.nodes
-      add_class_by_op(g, n, eclass_id.val)
-    end
+"Add `id` to the sorted vector `ids`, unless it is there."
+function insert_sorted!(ids::Vector{Id}, id::Id)
+  if isempty(ids) || last(ids) < id
+    push!(ids, id)
+  else
+    i = searchsortedfirst(ids, id)
+    @inbounds ids[i] == id || insert!(ids, i, id)
   end
-
-  for v in values(g.classes_by_op)
-    sort!(v)
-    # Two-pointer dedup for sorted UInt64 vector — avoids Set allocation.
-    dedup_sorted_ids!(v)
-  end
+  ids
 end
 
-function dedup_sorted_ids!(v::Vector{Id})
-  isempty(v) && return
-  j = 1
-  @inbounds for i in 2:length(v)
-    if v[i] != v[j]
-      j += 1
-      v[j] = v[i]
+"""
+    rebuild_classes!(g::EGraph)
+
+Restore the invariants of the e-classes that changed since the e-graph was
+rebuilt (`g.touched`), after the pending unions were processed:
+
+- an e-class holds every e-node once: the e-nodes that became equal to another
+  one are dropped;
+- the e-nodes of an e-class are sorted by signature, then by id, so that
+  e-matching finds the e-nodes with a given operation without looking at the
+  others ([`first_with_signature`](@ref));
+- `g.classes_by_op` has the e-classes of every signature, sorted by id.
+
+The e-nodes themselves are already canonical. The e-classes that did not
+change are not visited.
+"""
+function rebuild_classes!(g::EGraph)
+  touched = g.touched
+  isempty(touched) && return
+  classes = g.classes
+  nodes = g.nodes
+
+  # The e-classes that changed, each once and by increasing id
+  any_merged = false
+  for i in eachindex(touched)
+    root_id = find(g, touched[i])
+    any_merged |= root_id != touched[i]
+    touched[i] = root_id
+  end
+  sort!(touched)
+  unique!(touched)
+
+  if any_merged
+    # The e-classes that were merged into others leave the index
+    for class_ids in values(g.classes_by_op)
+      filter!(id -> haskey(classes, IdKey(id)), class_ids)
     end
   end
-  resize!(v, j)
+
+  for class_id in touched
+    ids = classes[IdKey(class_id)].nodes.ids
+    if length(ids) > 1
+      filter!(id -> !isduplicate(nodes[id]), ids)
+      sort!(ids, by = id -> (v_signature(nodes[id]), id))
+    end
+
+    for (i, id) in enumerate(ids)
+      signature = v_signature(nodes[id])
+      i > 1 && signature == v_signature(nodes[ids[i - 1]]) && continue
+      insert_sorted!(get!(() -> Id[], g.classes_by_op, IdKey(signature)), class_id)
+    end
+  end
+
+  empty!(touched)
 end
 
 """
@@ -669,7 +787,10 @@ function repair!(g::EGraph, id::Id)::Bool
   end
 
   v_unset_hash!(n)
-  union!(g, other_id, id)
+  merged = union!(g, other_id, id)
+  # The e-nodes were in the same e-class already: it has to drop this one
+  merged || push!(g.touched, find(g, id))
+  merged
 end
 
 function process_unions!(g::EGraph{ExpressionType,AnalysisType})::Int where {ExpressionType,AnalysisType}
@@ -710,23 +831,31 @@ function process_unions!(g::EGraph{ExpressionType,AnalysisType})::Int where {Exp
 end
 
 """
-Check that the hashcons finds every e-node of every e-class, that e-nodes are
-canonical, and that no two e-nodes of the e-graph are equal.
+Check the invariants of a rebuilt e-graph: the hashcons finds every e-node of
+every e-class, e-nodes are canonical, no two e-nodes of the e-graph are equal,
+the e-nodes of an e-class are sorted by signature and by id, and
+`classes_by_op` has the e-classes of every signature.
 """
 function check_memo(g::EGraph)::Bool
   n_nodes = 0
+  classes_by_op = Dict{IdKey,Vector{Id}}()
   for (id, class) in g.classes
     @assert id.val == class.id
-    for node_id in class.nodes.ids
+    node_ids = class.nodes.ids
+    @assert issorted(node_ids, by = node_id -> (v_signature(g.nodes[node_id]), node_id)) "the e-nodes of e-class $(id.val) are not sorted"
+    for node_id in node_ids
       n_nodes += 1
       node = g.nodes[node_id]
       @assert find(g, node_id) == id.val
       @assert all(child_id -> find(g, child_id) == child_id, v_children(node)) "e-node $node of e-class $(id.val) is not canonical"
       (found_id, _) = probe(g.memo, g.nodes, node, v_hash(node))
       @assert found_id == node_id "e-node $node of e-class $(id.val) is equal to e-node $(found_id) of e-class $(find(g, found_id))"
+      class_ids = get!(() -> Id[], classes_by_op, IdKey(v_signature(node)))
+      (isempty(class_ids) || last(class_ids) != id.val) && push!(class_ids, id.val)
     end
   end
   @assert n_nodes == length(g.memo)
+  @assert classes_by_op == g.classes_by_op "classes_by_op does not have the e-classes of every signature"
 
   true
 end
