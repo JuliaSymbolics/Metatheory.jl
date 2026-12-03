@@ -11,6 +11,7 @@ using Metatheory.VecExprModule
 using Metatheory: alwaystrue, cleanast, UNDEF_ID_VEC, maybe_quote_operation, same_constant, pattern_flags
 using Metatheory: variable_operation_message
 using Metatheory: OptBuffer, truncate!, Workspace, scratch_node!, foreach_ground_term
+using Metatheory: InstantiateOp, OP_VARIABLE, OP_LITERAL, OP_NODE, OP_SEGMENT, OP_MARK, OP_SEGMENT_NODE, OP_INVALID
 
 import Metatheory: to_expr
 

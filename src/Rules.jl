@@ -72,7 +72,7 @@ Base.@kwdef struct RewriteRule{Op<:Function}
   rhs_original = nothing
   "true when any patvar in this rule is a segment variable (~~x)"
   has_segments::Bool = false
-  "bit i is set when patvars[i] is a segment variable; used by instantiate_enode!"
+  "bit i is set when patvars[i] is a segment variable; used by `EGraphs.instantiate_actual_param!`"
   segment_patvars::BitVector = BitVector()
   """
   The operators and literals mentioned by the patterns of the rule.

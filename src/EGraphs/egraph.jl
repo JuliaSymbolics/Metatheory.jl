@@ -519,20 +519,99 @@ Insert an e-node in an [`EGraph`](@ref) and return the id of its e-class. The
 children of `n` are canonicalized in place, and the e-graph keeps a copy of
 `n` in the memory shared by its e-nodes.
 """
-function add!(g::EGraph{ExpressionType,Analysis}, n::VecExpr)::Id where {ExpressionType,Analysis}
+function add!(g::EGraph, n::VecExpr)::Id
   n = canonicalize!(g, scratch_copy(g, n))
+  hash = v_hash(n)
+
+  (id, slot) = probe(g.memo, g.nodes, n, hash)
+  iszero(id) || return id
+
+  push!(g.nodes, n)
+  new_class!(g, slot, hash)
+end
+
+"""
+    add_tail!(g::EGraph, n::VecExpr)::Id
+
+[`add!`](@ref) for an e-node written by [`tail_node!`](@ref) just after the
+e-nodes of `g`: when it is new, the e-graph keeps it where it is, without
+copying it.
+"""
+function add_tail!(g::EGraph, n::VecExpr)::Id
+  canonicalize!(g, n)
+  hash = v_hash(n)
+
+  (id, slot) = probe(g.memo, g.nodes, n, hash)
+  iszero(id) || return id
+
+  push_tail!(g.nodes, n)
+  new_class!(g, slot, hash)
+end
+
+"""
+    add_tail_into!(g::EGraph, n::VecExpr, class_id::Id, room::Bool)::Tuple{Id,Bool}
+
+Add e-node `n`, written by [`tail_node!`](@ref), to `g` and merge its e-class
+with e-class `class_id`, as `union!(g, add_tail!(g, n), class_id)` does, and
+return the id of the e-node and `true`. When `n` is new, the e-node goes
+straight into e-class `class_id`, without making an e-class of its own.
+
+That is only done when it gives the same e-graph as `union!`: `n` is new,
+`room` is `true`, the e-graph has no analysis, and `union!` would keep e-class
+`class_id` (it keeps the e-class with more parents, and the e-class of a new
+e-node has none). Otherwise, the result is `(add_tail!(g, n), false)` and the
+caller merges the e-classes.
+"""
+add_tail_into!(g::EGraph, n::VecExpr, ::Id, ::Bool)::Tuple{Id,Bool} = (add_tail!(g, n), false)
+
+function add_tail_into!(
+  g::EGraph{ExpressionType,Nothing},
+  n::VecExpr,
+  class_id::Id,
+  room::Bool,
+)::Tuple{Id,Bool} where {ExpressionType}
+  canonicalize!(g, n)
   hash = v_hash(n)
   nodes = g.nodes
 
   (id, slot) = probe(g.memo, nodes, n, hash)
-  iszero(id) || return id
+  iszero(id) || return (id, false)
 
-  # Create a new singleton e-class. The e-node gets the id of the e-class.
+  push_tail!(nodes, n)
+  room || return (new_class!(g, slot, hash), false)
+  root_id = find(g, class_id)
+  root_class = g.classes[IdKey(root_id)]
+  # The e-node may be a parent of the e-class
+  n_parents = length(root_class.parents)
+  for c_id in v_children(n)
+    n_parents += c_id == root_id
+  end
+  n_parents == 0 && return (new_class!(g, slot, hash), false)
+
   id = push!(g.uf)
-  push!(nodes, n)
+  fill_slot!(g.memo, slot, hash, id)
+  for c_id in v_children(n)
+    push!(g.classes[IdKey(c_id)].parents, id)
+  end
+  union!(g.uf, root_id, id)
+  push!(root_class.nodes.ids, id)
+  # `rebuild!` finds the e-class in which the e-node is now
+  push!(g.touched, id)
+  g.clean = false
+  (id, true)
+end
+
+"""
+Make the last e-node of the memory of `g`, which is not in the hashcons and
+belongs in its free `slot`, a new singleton e-class. The e-node gets the id of
+the e-class.
+"""
+function new_class!(g::EGraph{ExpressionType,Analysis}, slot::Int, hash::Id)::Id where {ExpressionType,Analysis}
+  id = push!(g.uf)
+  nodes = g.nodes
   fill_slot!(g.memo, slot, hash, id)
 
-  for c_id in v_children(n)
+  for c_id in v_children(nodes[id])
     push!(g.classes[IdKey(c_id)].parents, id)
   end
 
@@ -628,21 +707,23 @@ function Base.union!(
 )::Bool where {ExpressionType,AnalysisType}
   g.clean = false
 
-  id_1 = IdKey(find(g, enode_id1))
-  id_2 = IdKey(find(g, enode_id2))
+  id_1 = find(g, enode_id1)
+  id_2 = find(g, enode_id2)
 
   id_1 == id_2 && return false
 
+  classes = g.classes
+  eclass_1 = classes[IdKey(id_1)]
+  eclass_2 = classes[IdKey(id_2)]
   # Make sure class 2 has fewer parents
-  if length(g.classes[id_1].parents) < length(g.classes[id_2].parents)
+  if length(eclass_1.parents) < length(eclass_2.parents)
     id_1, id_2 = id_2, id_1
+    eclass_1, eclass_2 = eclass_2, eclass_1
   end
 
-  union!(g.uf, id_1.val, id_2.val)
-  push!(g.touched, id_1.val, id_2.val)
-
-  eclass_2 = pop!(g.classes, id_2)::EClass
-  eclass_1 = g.classes[id_1]::EClass
+  union!(g.uf, id_1, id_2)
+  push!(g.touched, id_1, id_2)
+  delete!(classes, IdKey(id_2))
 
   append!(g.pending, eclass_2.parents)
 

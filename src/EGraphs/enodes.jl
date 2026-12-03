@@ -40,19 +40,53 @@ Base.length(memory::ENodeMemory) = length(memory.offsets) - 1
   VecExpr(memory.words, offset, @inbounds(offsets[id + 1]) - offset)
 end
 
+"Make room in the shared memory for `needed` words of e-nodes."
+@noinline function reserve!(memory::ENodeMemory, needed::Int)
+  used = @inbounds memory.offsets[end]
+  words = Memory{Id}(undef, max(2 * length(memory.words), needed))
+  unsafe_copyto!(words, 1, memory.words, 1, used)
+  memory.words = words
+  memory
+end
+
 "Append a copy of `n` to the shared memory. Returns the id of the new e-node."
 function Base.push!(memory::ENodeMemory, n::VecExpr)::Id
   offsets = memory.offsets
   used = @inbounds offsets[end]
   needed = used + length(n)
-  words = memory.words
-  if needed > length(words)
-    words = Memory{Id}(undef, max(2 * length(words), needed))
-    unsafe_copyto!(words, 1, memory.words, 1, used)
-    memory.words = words
-  end
-  unsafe_copyto!(words, used + 1, n.data, n.offset + 1, length(n))
+  needed > length(memory.words) && reserve!(memory, needed)
+  unsafe_copyto!(memory.words, used + 1, n.data, n.offset + 1, length(n))
   push!(offsets, needed)
+  push!(memory.duplicates, false)
+  Id(length(offsets) - 1)
+end
+
+"""
+    tail_node!(memory::ENodeMemory, flags::Id, signature::Id, head::Id, arity::Int)::VecExpr
+
+An e-node with the given flags, signature and head, and room for `arity`
+children that the caller fills in, written just after the e-nodes in the shared
+memory. It is not an e-node of the memory yet: [`push_tail!`](@ref) makes it one
+without copying it. It is valid until the next call.
+"""
+@inline function tail_node!(memory::ENodeMemory, flags::Id, signature::Id, head::Id, arity::Int)::VecExpr
+  used = @inbounds memory.offsets[end]
+  len = VECEXPR_META_LENGTH + arity
+  used + len > length(memory.words) && reserve!(memory, used + len)
+  words = memory.words
+  @inbounds begin
+    words[used + 1] = Id(0) # no hash yet
+    words[used + 2] = flags
+    words[used + 3] = signature
+    words[used + 4] = head
+  end
+  VecExpr(words, used, len)
+end
+
+"Make `n`, written by [`tail_node!`](@ref), the next e-node of the memory. Returns its id."
+@inline function push_tail!(memory::ENodeMemory, n::VecExpr)::Id
+  offsets = memory.offsets
+  push!(offsets, n.offset + n.len)
   push!(memory.duplicates, false)
   Id(length(offsets) - 1)
 end
