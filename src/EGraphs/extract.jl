@@ -49,6 +49,25 @@ function find_best_node(extractor::Extractor, eclass_id::Id)
   eclass.nodes[node_index]
 end
 
+"""
+    enode_precedes(a::VecExpr, b::VecExpr)::Bool
+
+A total order on the e-nodes of an e-graph, used to choose between e-nodes of
+the same cost: literals come before terms, and terms with fewer arguments
+before terms with more. It does not depend on hash values, so extraction gives
+the same result on every version of Julia.
+"""
+function enode_precedes(a::VecExpr, b::VecExpr)::Bool
+  v_isexpr(a) == v_isexpr(b) || return !v_isexpr(a)
+  v_arity(a) == v_arity(b) || return v_arity(a) < v_arity(b)
+  v_signature(a) == v_signature(b) || return v_signature(a) < v_signature(b)
+  v_head(a) == v_head(b) || return v_head(a) < v_head(b)
+  for (child_a, child_b) in zip(v_children(a), v_children(b))
+    child_a == child_b || return child_a < child_b
+  end
+  false
+end
+
 # TODO avoid multiple dispatch
 function find_costs!(extractor::Extractor{CF,CT}) where {CF,CT}
   did_something = true
@@ -60,7 +79,6 @@ function find_costs!(extractor::Extractor{CF,CT}) where {CF,CT}
       eclass = extractor.g.classes[id]
       min_cost = typemax(CT)
       min_cost_node_idx = 0
-      min_node_hash = typemax(UInt64)
 
       for (idx, n) in enumerate(eclass.nodes)
         has_all = true
@@ -74,11 +92,10 @@ function find_costs!(extractor::Extractor{CF,CT}) where {CF,CT}
             get_constant(extractor.g, v_head(n)),
             CT[extractor.costs[IdKey(child_id)][1] for child_id in v_children(n)],
           )
-          node_hash = v_hash(n)
-          if cost < min_cost || (cost == min_cost && node_hash < min_node_hash)
+          if cost < min_cost ||
+             (cost == min_cost && min_cost_node_idx != 0 && enode_precedes(n, eclass.nodes[min_cost_node_idx]))
             min_cost = cost
             min_cost_node_idx = idx
-            min_node_hash = node_hash
           end
         end
       end

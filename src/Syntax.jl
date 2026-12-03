@@ -1,6 +1,7 @@
 module Syntax
 using Metatheory.Patterns
 using Metatheory.Rules
+using Metatheory.VecExprModule
 using TermInterface
 using Metatheory: Metatheory
 
@@ -19,7 +20,7 @@ function makesegment(s::Expr, pvars, mod)
 
   name, predicate = children(s)
   name ∉ pvars && push!(pvars, name)
-  return pat_var(PAT_SEGMENT, name, makepredicate(mod, predicate), -1)
+  return pat_var(PAT_SEGMENT, name, -1, makepredicate(mod, predicate))
 end
 
 function makesegment(name::Symbol, pvars, mod)
@@ -207,13 +208,25 @@ end
 rewrite_rhs(x) = x
 
 
+"""
+Is `ex` a call of the macro `name` of this package, however the user wrote it:
+`@rule`, `Metatheory.@rule`, or as inserted by one of the macros of this package.
+"""
+function is_macrocall(ex, name::Symbol)
+  ex isa Expr && ex.head === :macrocall || return false
+  m = ex.args[1]
+  m === name && return true
+  m isa GlobalRef && return m.name === name
+  m isa Expr && m.head === :. && m.args[end] isa QuoteNode && m.args[end].value === name
+end
+
 function addslots(expr, slots)
   if expr isa Expr
     if expr.head === :macrocall
-      if expr.args[1] == Symbol("@rule")
+      if is_macrocall(expr, Symbol("@rule"))
         name = expr.args[3] isa String ? expr.args[3] : ""
         Expr(:macrocall, expr.args[1:2]..., name, slots..., expr.args[3:end]...)
-      elseif expr.args[1] in [Symbol("@capture"), Symbol("@slots"), Symbol("@theory")]
+      elseif any(m -> is_macrocall(expr, m), (Symbol("@capture"), Symbol("@slots"), Symbol("@theory")))
         Expr(:macrocall, expr.args[1:2]..., slots..., expr.args[3:end]...)
       else
         expr  # unknown macrocall: pass through unchanged
@@ -407,6 +420,9 @@ macro rule(args...)
 
   @assert pvars == ppvars
 
+  # The operators and literals of the patterns. E-graphs refer to them by position.
+  constants = Any[]
+
   ematcher_right_expr = :nothing
   matcher_right_expr = :nothing
 
@@ -422,21 +438,37 @@ macro rule(args...)
     rhs_fun = :($(esc(params)) -> $(esc(rhs_original)))
   else
     rhs_pat = makepattern(r, pvars, slots, __module__)
+    unbound = setdiff(patvars(rhs_pat), ppvars)
+    if !isempty(unbound) && op == :(-->)
+      throw(
+        ArgumentError(
+          "pattern variable(s) $(join(unbound, ", ")) on the right-hand side of rule `$expr` do not appear on the left-hand side. " *
+          "To use the symbol instead of a pattern variable, quote it: `:$(first(unbound))`.",
+        ),
+      )
+    end
     setdebrujin!(rhs_pat, pvars)
     rhs_original = r
+    # A pattern variable has one predicate, wherever it is written.
+    op == :(-->) ? Patterns.unify_predicates!(lhs) : Patterns.unify_predicates!(lhs, rhs_pat)
+    Patterns.index_constants!(rhs_pat, constants)
   end
+  op == :(=>) && Patterns.unify_predicates!(lhs)
 
   setdebrujin!(lhs, pvars)
+  Patterns.index_constants!(lhs, constants)
 
   # Compute which patvars are segment variables (for apply-phase instantiation)
   seg_patvars_bv = BitVector([Patterns.is_segment_patvar(lhs, name) for name in ppvars])
   has_segs = any(seg_patvars_bv)
 
-  ematcher_left_expr = esc(ematch_compile(lhs, pvars, 1))
+  # The compiled matchers are not escaped: they only refer to names of this
+  # package, which must not be looked up in the module that defines the rule.
+  ematcher_left_expr = ematch_compile(lhs, pvars, 1)
 
   if op in (:(==), :(!=)) # Bidirectional rule
-    ematcher_right_expr = esc(ematch_compile(rhs_pat, pvars, -1))
-    matcher_right_expr = esc(match_compile(rhs_pat, pvars))
+    ematcher_right_expr = ematch_compile(rhs_pat, pvars, -1)
+    matcher_right_expr = match_compile(rhs_pat, pvars)
     extravars = setdiff(pvars, patvars(lhs) ∩ patvars(rhs_pat))
     if !isempty(extravars)
       error("unbound pattern variables $extravars when creating bidirectional rule")
@@ -465,6 +497,7 @@ macro rule(args...)
       rhs_original = $(QuoteNode(rhs_original)),
       has_segments = $has_segs,
       segment_patvars = $seg_patvars_bv,
+      constants = $constants,
     )
   end
 end
@@ -506,15 +539,18 @@ function _theory(args...)
 
   e.head == :block || error("theory is not in form begin a => b; ... end")
 
-  rules = filter(ln -> !(ln isa LineNumberNode), children(e))
-  rules = map(rules) do r
-    if r.head == :macrocall && r.args[1] == Symbol("@rule") && r.args[2] isa Union{LineNumberNode,Nothing}
-      addslots(r, slots)
+  rule_macro = GlobalRef(@__MODULE__, Symbol("@rule"))
+  rules = Any[]
+  line = nothing
+  for r in children(e)
+    if r isa LineNumberNode
+      line = r
+    elseif is_macrocall(r, Symbol("@rule"))
+      push!(rules, addslots(r, slots))
     else
-      addslots(:(@rule($r)), slots)
+      push!(rules, addslots(Expr(:macrocall, rule_macro, line, r), slots))
     end
   end
-  # ee = Expr(:ref, RewriteRule, map(x -> addslots(:(@rule($x)), slots))...)
   Expr(:ref, RewriteRule, rules...)
 end
 
@@ -553,6 +589,7 @@ macro capture(args...)
   end
 
   setdebrujin!(lhs, pvars)
+  Patterns.unify_predicates!(lhs)
 
   matcher_left_expr = match_compile(lhs, pvars)
 

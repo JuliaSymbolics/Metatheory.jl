@@ -25,26 +25,31 @@ mulplus_t = @theory a b c begin
   a + (b * a) --> ((b + 1) * a)
 end
 
+# Dividing by zero makes a theory unsound: `0 * (y / 0)` would be both `0` and `y`.
+# The rules that divide only apply to terms that are not known to be zero.
+is_number(g::EGraph, n::VecExpr, test) = !v_isexpr(n) && (c = get_constant(g, v_head(n)); c isa Number && test(c))
+is_not_zero(g::EGraph, ec::EClass) = !any(n -> is_number(g, n, iszero), ec.nodes)
+is_positive(g::EGraph, ec::EClass) = any(n -> is_number(g, n, >(0)), ec.nodes)
+
 pow_t = @theory x y z n m p q begin
   (y^n) * y --> y^(n + 1)
-  x^n * x^m == x^(n + m)
+  x::is_not_zero^n * x^m == x^(n + m)
   (x * y)^z == x^z * y^z
-  (x^p)^q == x^(p * q)
-  x^0 --> 1
-  0^x --> 0
+  (x::is_not_zero^p)^q == x^(p * q)
+  x::is_not_zero^0 --> 1
+  0^x::is_positive --> 0
   1^x --> 1
   x^1 --> x
   x * x --> x^2
-  inv(x) == x^(-1)
+  inv(x::is_not_zero) == x^(-1)
 end
 
 div_t = @theory x y z begin
   x / 1 --> x
-  # x / x => 1 TODO SIGN ANALYSIS
-  x / (x / y) --> y
-  x * (y / x) --> y
+  x::is_not_zero / (x / y::is_not_zero) --> y
+  x::is_not_zero * (y / x) --> y
   x * (y / z) == (x * y) / z
-  x^(-1) == 1 / x
+  x::is_not_zero^(-1) == 1 / x
 end
 
 trig_t = @theory θ begin
@@ -59,19 +64,29 @@ trig_t = @theory θ begin
   csc(θ)^2 - 1 --> cot(θ)^2
 end
 
+# Constant folding must not invent numbers that are not exact: a division by
+# zero or a fraction of integers stay as they are.
+function fold_division(a, b)
+  iszero(b) && return nothing
+  a isa Integer && b isa Integer || return a / b
+  iszero(a % b) ? a ÷ b : nothing
+end
+
+function fold_power(a, b)
+  iszero(a) && b <= 0 && return nothing
+  a < 0 && b != round(b) && return nothing # only allow integer exponents for negative base
+  a isa Integer && b isa Integer && b < 0 && return nothing
+  a^b
+end
+
 # Dynamic rules
 fold_t = @theory a b begin
   -(a::Number)          => -a
   a::Number + b::Number => a + b
   a::Number - b::Number => a - b
   a::Number * b::Number => a * b
-  a::Number^b::Number   => begin
-    a == 0 && b <= 0 && return nothing
-    a < 0 && b != round(b) && return nothing # only allow integer exponents for negative base
-    b < 0 && a isa Int && (a = float(a))
-    a^b
-  end
-  a::Number / b::Number => a / b
+  a::Number^b::Number   => fold_power(a, b)
+  a::Number / b::Number => fold_division(a, b)
 end
 
 diff_t_onearg = @theory x begin
@@ -94,13 +109,11 @@ diff_t_base = @theory x y n begin
   diff(x^(n::Number), x) --> n * x^(n - 1)
 end
 
+# Differentiation only goes one way: no rule tries to guess an integral.
 diff_t_composite = @theory x a b c begin
-  diff(a + b, x) == diff(a, x) + diff(b, x)
-  diff(a * b, x) == diff(a, x) * b + a * diff(b, x) # product rule
-  # if diff(b,x) == 0
-  #         return :( $y * $xp * ($x ^ ($y - 1)) )
-
-  diff(a^b, x) == a^b * (diff(b, x) * log(a) + b * (diff(a, x) / a))
+  diff(a + b, x) --> diff(a, x) + diff(b, x)
+  diff(a * b, x) --> diff(a, x) * b + a * diff(b, x) # product rule
+  diff(a::is_not_zero^b, x) --> a^b * (diff(b, x) * log(a) + b * (diff(a, x) / a))
 end
 
 diff_t = diff_t_base ∪ diff_t_onearg ∪ diff_t_composite

@@ -22,6 +22,8 @@ export Id,
   v_unset_hash!,
   v_signature,
   v_set_signature!,
+  v_make_signature,
+  v_signature_op,
   v_pair,
   v_pair_first,
   v_pair_last,
@@ -41,7 +43,7 @@ An e-node is represented by `Memory{Id}` (a single GC object, no Array wrapper) 
 * Position 1 stores the hash of the rest of the `VecExpr`.
 * Position 2 stores the bit flags (`isexpr` or `iscall`).
 * Position 3 stores the signature
-* Position 4 stores the hash of the `head` (if `isexpr`) or node value in the e-graph constants.
+* Position 4 stores the id, in the constants of the e-graph, of the `head` (if `isexpr`) or of the node value.
 * The rest of the positions store the e-class ids of the children nodes.
 
 The bitflags `isexpr` and `iscall` corresponds to the values of `isexpr(e)::Boolean`
@@ -49,11 +51,12 @@ and `iscall(e)::Boolean` from TermInterface. For instance, for `Expr`, we have
 `iscall(Expr(:call, f, args...)) = true`, `isexpr(Expr(head, args...)) = true`, but
 `iscall(Expr(:=, :a, :b)) = false` and `isexpr(2) = false`.
 
-The "signature" of an expression is computed as the hash of the head combined
-with the number of arguments (the arity). See: [`addexpr!`](@ref) in
-`src/EGraphs/egraph.jl`. Signatures are used in the `classes_by_op` dictionary
-in a e-graph, so that when you are matching for `(a + b)` you can iterate over
-all of the e-classes that have some e-node with `(+, 2)` as its signature.
+The "signature" of an expression packs the id of its (quoted) operation
+together with the number of arguments (the arity), see [`v_make_signature`](@ref)
+and [`addexpr!`](@ref) in `src/EGraphs/egraph.jl`. Signatures are used in the
+`classes_by_op` dictionary in a e-graph, so that when you are matching for
+`(a + b)` you can iterate over all of the e-classes that have some e-node with
+`(+, 2)` as its signature.
 
 The signature of a constant is `0`.
 
@@ -125,6 +128,19 @@ end
 @inline v_signature(n::VecExpr)::Id = @inbounds n.data[3]
 
 @inline v_set_signature!(n::VecExpr, sig::Id) = @inbounds (n.data[3] = sig)
+
+const VECEXPR_ARITY_BITS = 20
+
+"""
+    v_make_signature(op::Id, arity::Int)
+
+The signature of an e-node with `arity` children, whose quoted operation is the
+constant with id `op` in the e-graph.
+"""
+@inline v_make_signature(op::Id, arity::Int)::Id = (op << VECEXPR_ARITY_BITS) | (arity % Id)
+
+"The id of the quoted operation in a signature made by [`v_make_signature`](@ref)."
+@inline v_signature_op(sig::Id)::Id = sig >> VECEXPR_ARITY_BITS
 
 "The constant ID of the operation of the e-node, or the e-node ."
 @inline v_head(n::VecExpr)::Id = @inbounds n.data[VECEXPR_META_LENGTH]

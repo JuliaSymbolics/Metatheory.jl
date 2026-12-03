@@ -42,23 +42,44 @@ Base.@kwdef mutable struct SaturationParams
   check_analysis::Bool = false
 end
 
-function cached_ids(g::EGraph, p::Pat)
-  p.type === PAT_VARIABLE && return sorted_class_ids(g)
+"""
+    bind_theory!(ws::Workspace, g::EGraph, theory)
+
+Find the ids, in `g`, of the constants of every rule of `theory`, adding to `g`
+the constants that it does not have yet. E-graphs number their constants
+independently, so this is done once for every saturation of an e-graph.
+"""
+function bind_theory!(ws::Workspace, g::EGraph, theory::AbstractVector{<:RewriteRule})
+  empty!(ws.rule_constants)
+  for rule in theory
+    push!(ws.rule_constants, Id[add_constant!(g, c) for c in rule.constants])
+  end
+  ws
+end
+
+"""
+    cached_ids(g::EGraph, p::Pat, ws::Workspace)
+
+The e-classes of `g` in which pattern `p` can have a match.
+"""
+function cached_ids(g::EGraph, p::Pat, ws::Workspace)::Vector{Id}
+  (p.type === PAT_VARIABLE || p.type === PAT_SEGMENT) && return sorted_class_ids(g)
 
   if p.isground
-    id = lookup_pat(g, p)
-    id > 0 ? [id] : UNDEF_ID_VEC
+    id = lookup_pat(g, p, ws)
+    id > 0 ? Id[id] : UNDEF_ID_VEC
+  elseif p.head isa Pat
+    sorted_class_ids(g)
   elseif p.has_segment_children
     # EXPENSIVE: O(eclasses × nodes) scan — segment patterns match any arity so
     # the arity-indexed classes_by_op cache cannot be used.
-    head_h  = v_head(p.n)
-    name_h  = p.name_hash
-    flags_p = v_flags(p.n)
+    name_id = ws.constants[p.name_slot]
+    flags = pattern_flags(p)
     ids = Id[]
     for class_id in sorted_class_ids(g)
       eclass = g.classes[IdKey(class_id)]
       for n in eclass.nodes
-        if v_flags(n) == flags_p && (v_head(n) == head_h || v_head(n) == name_h)
+        if v_flags(n) == flags && v_signature_op(v_signature(n)) == name_id
           push!(ids, class_id)
           break
         end
@@ -66,152 +87,209 @@ function cached_ids(g::EGraph, p::Pat)
     end
     ids
   else
-    get(g.classes_by_op, IdKey(v_signature(p.n)), UNDEF_ID_VEC)
+    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
+    get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)
   end
 end
 
 """
-Returns an iterator of `Match`es.
+    can_match(g::EGraph, p::Pat, ws::Workspace)::Bool
+
+A pattern can only match in `g` if `g` has, for every term of the pattern, an
+e-node with the same operation and the same number of arguments. This is
+checked once before searching a pattern, and makes the search of the rules
+about operations that `g` does not have (yet) free.
+"""
+function can_match(g::EGraph, p::Pat, ws::Workspace)::Bool
+  p.type === PAT_EXPR || return true
+  if !(p.head isa Pat) && !p.has_segment_children
+    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
+    isempty(get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)) && return false
+  end
+  for child in p.children
+    can_match(g, child, ws) || return false
+  end
+  true
+end
+
+"""
+    ematch(g::EGraph, rule::RewriteRule, id::Id)::Int
+
+Search the e-class `id` of `g` for the left-hand side of `rule` and return the
+number of matches. This is meant for inspecting and testing rules: equality
+saturation ([`saturate!`](@ref)) is what applies rules to an e-graph.
+"""
+function ematch(g::EGraph, rule::RewriteRule, id::Id)::Int
+  ws = Workspace()
+  bind_theory!(ws, g, RewriteRule[rule])
+  ws.constants = ws.rule_constants[1]
+  rule.ematcher_left!(g, 1, id, ws)
+end
+
+"""
+Search the e-classes where `pattern` can match, with the e-matcher compiled
+from `pattern`. Returns the number of matches found, at most `limit`.
+"""
+function search_pattern!(
+  g::EGraph,
+  ematcher!,
+  pattern::Pat,
+  rule_idx::Int,
+  scheduler::AbstractScheduler,
+  ws::Workspace,
+  limit::Int,
+)::Int
+  n_matches = 0
+  can_match(g, pattern, ws) || return n_matches
+  for id in cached_ids(g, pattern, ws)
+    cansearch(scheduler, rule_idx, id) || continue
+    n_matches >= limit && break
+    ws.limit = limit - n_matches
+    n_class_matches::Int = ematcher!(g, rule_idx, id, ws)
+    n_matches += n_class_matches
+    inform!(scheduler, rule_idx, id, n_class_matches)
+  end
+  n_matches
+end
+
+"""
+The search phase of equality saturation: collect in `ws.matches` the matches of
+the rules of `theory` in `g`. Returns the number of matches.
+
+The scheduler decides, for every rule, if it is searched
+([`Schedulers.cansearch`](@ref)), how many matches are worth collecting
+([`Schedulers.match_limit`](@ref)) and, once it knows how many matches the rule
+has, if they should be applied ([`Schedulers.inform!`](@ref)).
 """
 function eqsat_search!(
   g::EGraph,
-  theory::Theory,
+  theory::AbstractVector{<:RewriteRule},
   scheduler::AbstractScheduler,
   report::SaturationReport,
-  ematch_buffer::OptBuffer{UInt64},
+  ws::Workspace,
 )::Int
   n_matches = 0
+  matches = ws.matches
+  segments = ws.segments
 
-  g.needslock && lock(g.lock)
-  empty!(ematch_buffer)
-  g.needslock && unlock(g.lock)
-
-
-  # Pre-compute timer label strings once (avoid String allocation inside the hot loop).
-  rule_labels = [string(i) for i in 1:length(theory)]
+  empty!(matches)
+  empty!(segments)
 
   @debug "SEARCHING"
   for (rule_idx, rule) in enumerate(theory)
-    prev_matches = n_matches
-    @timeit report.to rule_labels[rule_idx] begin
-      prev_matches = n_matches
+    @timeit report.to string(rule_idx) begin
       # don't apply banned rules
       if !cansearch(scheduler, rule_idx)
         @debug "$rule is banned"
         continue
       end
 
-      # Reset per-rule segment buffer before ematch; offset values in ematch_buffer
-      # will index into this buffer during the apply phase.
-      empty!(rule.segment_buffer)
+      ws.constants = ws.rule_constants[rule_idx]
+      n_matches_before = length(matches)
+      n_segments_before = length(segments)
+      limit = match_limit(scheduler, rule_idx)
 
-      ids_left = cached_ids(g, rule.left)
-      for i in ids_left
-        cansearch(scheduler, rule_idx, i) || continue
-        n_matches += rule.ematcher_left!(g, rule_idx, i, rule.stack, ematch_buffer, rule.segment_buffer)
-        inform!(scheduler, rule_idx, i, n_matches)
+      n_rule_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, scheduler, ws, limit)
+      if is_bidirectional(rule) && n_rule_matches < limit
+        n_rule_matches +=
+          search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, scheduler, ws, limit - n_rule_matches)
       end
 
-      if is_bidirectional(rule)
-        ids_right = cached_ids(g, rule.right)
-        for i in ids_right
-          cansearch(scheduler, rule_idx, i) || continue
-          n_matches += rule.ematcher_right!(g, rule_idx, i, rule.stack, ematch_buffer, rule.segment_buffer)
-          inform!(scheduler, rule_idx, i, n_matches)
-        end
-      end
+      n_rule_matches > 0 && @debug "Rule $rule_idx: $rule produced $n_rule_matches matches"
 
-      n_matches - prev_matches > 0 && @debug "Rule $rule_idx: $rule produced $(n_matches - prev_matches) matches"
-      # if n_matches - prev_matches > 2 && rule_idx == 2
-      #   @debug buffer_readable(g, old_len)
-      # end
-      inform!(scheduler, rule_idx, n_matches)
+      if inform!(scheduler, rule_idx, n_rule_matches) === false
+        # The scheduler does not want the matches of this rule to be applied.
+        truncate!(matches, n_matches_before)
+        truncate!(segments, n_segments_before)
+      else
+        n_matches += n_rule_matches
+      end
     end
   end
-
 
   return n_matches
 end
 
+"""
+    instantiate_enode!(ws, g, bindings, isliteral_bitvec, p, insert = true)::Id
 
-function instantiate_enode!(bindings::Bindings, isliteral_bitvec::UInt64, g::EGraph, p::Pat, seg_buf::OptBuffer{UInt64} = OptBuffer{UInt64}(0))::Id
+The e-class of the term obtained from pattern `p` by replacing its variables
+with their `bindings`. The e-nodes of the term that are not in `g` are added to
+`g`. With `insert = false` nothing is added to `g`, and the result is `0` when
+`g` does not have the term.
+"""
+function instantiate_enode!(
+  ws::Workspace,
+  g::EGraph,
+  bindings::Bindings,
+  isliteral_bitvec::UInt64,
+  p::Pat,
+  insert::Bool = true,
+)::Id
   if p.type === PAT_VARIABLE
-    return if v_bitvec_check(isliteral_bitvec, p.idx)
-      add!(g, v_new_literal(bindings[p.idx]), true)
-    else
-      bindings[p.idx]
-    end
+    # The variable is bound to an e-class, or to a literal by the id of its constant
+    v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
+    n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
+    return insert ? add!(g, n, true) : lookup(g, n)
   elseif p.type === PAT_LITERAL
-    add_constant_hashed!(g, p.head, p.head_hash)
-  elseif p.type === PAT_EXPR
-    if p.has_segment_children
-      # Variable-arity instantiation: compute total child count from segment bindings.
-      # EXPENSIVE: allocates a fresh VecExpr each call (cannot reuse p.n in-place).
-      total_arity = 0
-      for child in p.children
-        if child.type === PAT_SEGMENT
-          O = Int(bindings[child.idx])       # offset into seg_buf
-          total_arity += Int(seg_buf[O + 1]) # seg_len stored at O+1 (1-indexed)
-        else
-          total_arity += 1
-        end
+    n = scratch_node!(ws, Id(0), Id(0), ws.constants[p.head_slot], 0)
+    return insert ? add!(g, n, true) : lookup(g, n)
+  end
+
+  # The e-classes of the children are collected on a stack, then moved to the e-node.
+  ids = ws.ids
+  base = length(ids)
+  for child in p.children
+    if child.type === PAT_SEGMENT
+      # A segment variable is bound to `[length, ids...]` in the segment buffer
+      segments = ws.segments
+      offset = Int(bindings[child.idx])
+      for j in 1:Int(segments[offset + 1])
+        push!(ids, segments[offset + 1 + j])
       end
-
-      fresh_n = v_new(total_arity)
-      fresh_n.data[2] = p.n.data[2]  # copy flags (istree, iscall)
-
-      if needs_operation_quoting(g)
-        add_constant_hashed!(g, p.name, p.name_hash)
-        fresh_n.data[4] = p.name_hash
-      else
-        add_constant_hashed!(g, p.head, p.head_hash)
-        fresh_n.data[4] = p.head_hash
+    else
+      id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, child, insert)
+      if iszero(id)
+        truncate!(ids, base)
+        return id
       end
-      # Signature encodes (quoted_op, actual_arity) — must use runtime total_arity
-      fresh_n.data[3] = hash(p.name, hash(total_arity))
-
-      # Fill children: splat segments, insert scalar children directly
-      ci = VECEXPR_META_LENGTH + 1
-      for child in p.children
-        if child.type === PAT_SEGMENT
-          O   = Int(bindings[child.idx])
-          L   = Int(seg_buf[O + 1])
-          for j in 1:L
-            fresh_n.data[ci] = seg_buf[O + 1 + j]
-            ci += 1
-          end
-        else
-          fresh_n.data[ci] = instantiate_enode!(bindings, isliteral_bitvec, g, child, seg_buf)
-          ci += 1
-        end
-      end
-
-      return add!(g, fresh_n, false)
-    end
-
-    # --- Fast path: no segment children (zero extra allocations) ---
-    add_constant_hashed!(g, p.head, p.head_hash)
-
-    if needs_operation_quoting(g)
-      add_constant_hashed!(g, p.name, p.name_hash)
-      v_set_head!(p.n, p.name_hash)
-    end
-
-    for i in v_children_range(p.n)
-      @inbounds p.n[i] = instantiate_enode!(bindings, isliteral_bitvec, g, p.children[i - VECEXPR_META_LENGTH], seg_buf)
+      push!(ids, id)
     end
   end
 
-  add!(g, p.n, true)
+  ar = length(ids) - base
+  head_id = ws.constants[p.head_slot]
+  name_id = ws.constants[p.name_slot]
+  # In e-graphs of `Expr`, the operation of a call is the name of the function
+  node_head_id = needs_operation_quoting(g) ? name_id : head_id
+  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), node_head_id, ar)
+  for i in 1:ar
+    @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
+  end
+  truncate!(ids, base)
+
+  insert && return add!(g, n, true)
+
+  id = lookup(g, n)
+  if iszero(id) && head_id != name_id
+    v_set_head!(n, node_head_id == name_id ? head_id : name_id)
+    id = lookup(g, n)
+  end
+  id
 end
 
 """
 Instantiate argument for dynamic rule application in e-graph
 """
-function instantiate_actual_param!(bindings::Bindings, isliteral_bitvec::UInt64, g::EGraph, i)
+function instantiate_actual_param!(ws::Workspace, bindings::Bindings, isliteral_bitvec::UInt64, g::EGraph, rule::RewriteRule, i)
   val = bindings[i]
-  if v_bitvec_check(isliteral_bitvec, i)
-    get_constant(g, bindings[i])
+  if rule.has_segments && rule.segment_patvars[i]
+    # A segment variable is bound to `[length, ids...]` in the segment buffer
+    segments = ws.segments
+    offset = Int(val)
+    [g[segments[offset + 1 + j]] for j in 1:Int(segments[offset + 1])]
+  elseif v_bitvec_check(isliteral_bitvec, i)
+    get_constant(g, val)
   else
     val <= 0 && error("unbound pattern variable")
     g[val]
@@ -226,26 +304,28 @@ struct RuleApplicationResult
 end
 
 function apply_rule!(
+  ws::Workspace,
   bindings::Bindings,
   isliteral_bitvec::UInt64,
   g::EGraph,
   rule::RewriteRule,
   id::Id,
   direction::Int,
-  seg_buf::OptBuffer{UInt64},
 )::RuleApplicationResult
   if rule.op === (-->) # DirectedRule
-    new_id::Id = instantiate_enode!(bindings, isliteral_bitvec, g, rule.right, seg_buf)
+    new_id::Id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, rule.right)
     RuleApplicationResult(:nothing, new_id, id)
   elseif rule.op === (==) # EqualityRule
     pat_to_inst = direction == 1 ? rule.right : rule.left
-    new_id = instantiate_enode!(bindings, isliteral_bitvec, g, pat_to_inst, seg_buf)
+    new_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst)
     RuleApplicationResult(:nothing, new_id, id)
   elseif rule.op === (!=) # UnequalRule
+    # The two sides must not be in the same e-class. Checking it does not
+    # change the e-graph: the other side is looked up, not added.
     pat_to_inst = direction == 1 ? rule.right : rule.left
-    other_id = instantiate_enode!(bindings, isliteral_bitvec, g, pat_to_inst, seg_buf)
+    other_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst, false)
 
-    if find(g, id) == find(g, other_id)
+    if !iszero(other_id) && find(g, id) == find(g, other_id)
       @debug "$rule produced a contradiction!"
       return RuleApplicationResult(:contradiction, 0, 0)
     end
@@ -254,7 +334,7 @@ function apply_rule!(
     r = rule.right_fun(
       id,
       g,
-      (instantiate_actual_param!(bindings, isliteral_bitvec, g, i) for i in 1:length(rule.patvars))...,
+      (instantiate_actual_param!(ws, bindings, isliteral_bitvec, g, rule, i) for i in 1:length(rule.patvars))...,
     )
     isnothing(r) && return RuleApplicationResult(:nothing, 0, 0)
     rcid = addexpr!(g, r)
@@ -268,40 +348,43 @@ const CHECK_GOAL_EVERY_N_MATCHES = 20
 
 function _eqsat_apply_impl!(
   g::EGraph,
-  theory::Theory,
+  theory::AbstractVector{<:RewriteRule},
   rep::SaturationReport,
   params::SaturationParams,
-  ematch_buffer::OptBuffer{UInt64},
-)
+  ws::Workspace,
+)::Int
+  matches = ws.matches
   n_matches = 0
+  n_unions = 0
   k = 1
-  while k < length(ematch_buffer)
+  while k < length(matches)
     if n_matches % CHECK_GOAL_EVERY_N_MATCHES == 0 && params.goal(g)
       @debug "Goal reached"
       rep.reason = :goalreached
-      return
+      return n_unions
     end
 
     n_matches += 1
 
-    id = ematch_buffer[k]
-    rule_idx = reinterpret(Int, ematch_buffer[k + 1])
-    isliteral_bitvec = ematch_buffer[k + 2]
+    id = matches[k]
+    rule_idx = reinterpret(Int, matches[k + 1])
+    isliteral_bitvec = matches[k + 2]
     direction = sign(rule_idx)
     rule_idx = abs(rule_idx)
     rule = theory[rule_idx]
+    ws.constants = ws.rule_constants[rule_idx]
 
     bind_start = k + 3
     bind_end = bind_start + length(rule.patvars) - 1
-    bindings = @view ematch_buffer[bind_start:bind_end]
+    bindings = @view matches[bind_start:bind_end]
 
-    res = apply_rule!(bindings, isliteral_bitvec, g, rule, id, direction, rule.segment_buffer)
+    res = apply_rule!(ws, bindings, isliteral_bitvec, g, rule, id, direction)
 
     k = bind_end + 1
 
     if res.halt_reason !== :nothing
       rep.reason = res.halt_reason
-      return
+      return n_unions
     end
 
     if params.enodelimit > 0 && length(g.memo) > params.enodelimit
@@ -310,33 +393,40 @@ function _eqsat_apply_impl!(
       break
     end
 
-    !iszero(res.l) && !iszero(res.r) && union!(g, res.l, res.r)
+    if !iszero(res.l) && !iszero(res.r)
+      n_unions += union!(g, res.l, res.r)
+    end
   end
 
-  empty!(ematch_buffer)
+  empty!(matches)
 
   if params.goal(g)
     @debug "Goal reached"
     rep.reason = :goalreached
   end
+  n_unions
 end
 
+"""
+The apply phase of equality saturation: apply the matches found by the search
+phase. Returns the number of e-classes that were merged.
+"""
 function eqsat_apply!(
   g::EGraph,
-  theory::Theory,
+  theory::AbstractVector{<:RewriteRule},
   rep::SaturationReport,
   params::SaturationParams,
-  ematch_buffer::OptBuffer{UInt64},
-)
+  ws::Workspace,
+)::Int
   if g.needslock
     lock(g.lock)
     try
-      _eqsat_apply_impl!(g, theory, rep, params, ematch_buffer)
+      _eqsat_apply_impl!(g, theory, rep, params, ws)
     finally
       unlock(g.lock)
     end
   else
-    _eqsat_apply_impl!(g, theory, rep, params, ematch_buffer)
+    _eqsat_apply_impl!(g, theory, rep, params, ws)
   end
 end
 
@@ -346,27 +436,34 @@ Core algorithm of the library: the equality saturation step.
 """
 function eqsat_step!(
   g::EGraph,
-  theory::Theory,
+  theory::AbstractVector{<:RewriteRule},
   curr_iter::Int,
   scheduler::AbstractScheduler,
   params::SaturationParams,
   report::SaturationReport,
-  ematch_buffer::OptBuffer{UInt64},
+  ws::Workspace,
 )
 
   setiter!(scheduler, curr_iter)
 
-  @timeit report.to "Search" eqsat_search!(g, theory, scheduler, report, ematch_buffer)
+  n_ids = length(g.uf)
 
-  @timeit report.to "Apply" eqsat_apply!(g, theory, report, params, ematch_buffer)
-  if report.reason === nothing && cansaturate(scheduler) && isempty(g.pending)
-    report.reason = :saturated
-  end
+  @timeit report.to "Search" eqsat_search!(g, theory, scheduler, report, ws)
+
+  n_unions = @timeit report.to "Apply" eqsat_apply!(g, theory, report, params, ws)
+
   @timeit report.to "Rebuild" rebuild!(
     g;
     should_check_memo = params.check_memo,
     should_check_analysis = params.check_analysis,
   )
+
+  # The e-graph is saturated when an iteration neither adds an e-node nor merges
+  # two e-classes, unless that is because the scheduler is holding rules back.
+  changed = n_unions > 0 || length(g.uf) != n_ids
+  if report.reason === nothing && !changed && cansaturate(scheduler)
+    report.reason = :saturated
+  end
 
   Schedulers.rebuild!(scheduler)
 
@@ -376,10 +473,12 @@ function eqsat_step!(
 end
 
 """
+    saturate!(g::EGraph, theory, params = SaturationParams())
+
 Given an [`EGraph`](@ref) and a collection of rewrite rules,
 execute the equality saturation algorithm.
 """
-function saturate!(g::EGraph, theory::Theory, params = SaturationParams())
+function saturate!(g::EGraph, theory::AbstractVector{<:RewriteRule}, params = SaturationParams())
   curr_iter = 0
 
   sched = params.scheduler(g, theory; params.schedulerparams...)
@@ -389,9 +488,10 @@ function saturate!(g::EGraph, theory::Theory, params = SaturationParams())
 
   params.timer || disable_timer!(report.to)
 
-  # Buffer for e-matching. Pre-size generously: large graphs produce many matches
-  # and a small initial capacity forces many growth/copy cycles.
-  ematch_buffer = OptBuffer{UInt64}(1024)
+  # The scratch memory of this saturation. The constants of the rules are
+  # resolved in the e-graph once, here.
+  ws = Workspace()
+  bind_theory!(ws, g, theory)
 
   while true
     curr_iter += 1
@@ -399,7 +499,7 @@ function saturate!(g::EGraph, theory::Theory, params = SaturationParams())
     @debug "================ EQSAT ITERATION $curr_iter  ================"
     @debug g
 
-    report = eqsat_step!(g, theory, curr_iter, sched, params, report, ematch_buffer)
+    report = eqsat_step!(g, theory, curr_iter, sched, params, report, ws)
 
     elapsed = time_ns() - start_time
 

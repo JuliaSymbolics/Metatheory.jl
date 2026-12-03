@@ -28,10 +28,26 @@ Base.@kwdef mutable struct EMatchCompilerState
   memsize = 1
 
   """
-  Maps de Bruijn index of a segment patvar → local Symbol for its seg_buf offset.
+  Maps de Bruijn index of a segment patvar → local Symbol for its segment buffer offset.
   E.g., de Bruijn index 2 → :seg_offset_2
   """
   segment_patvar_syms::Dict{Int,Symbol} = Dict{Int,Symbol}()
+
+  "Positions, in the constants of the rule, of the constants that the program reads"
+  constant_slots::Vector{Int} = Int[]
+end
+
+"The flags of the e-nodes that pattern `p` can match."
+pattern_flags(p::Pat)::Id = Id(VECEXPR_FLAG_ISTREE) | (p.iscall ? Id(VECEXPR_FLAG_ISCALL) : Id(0))
+
+"""
+The local variable of the e-matcher that holds the id, in the e-graph being
+searched, of the constant at position `slot` in the constants of the rule.
+"""
+function constant_sym!(state::EMatchCompilerState, slot::Int)::Symbol
+  slot > 0 || throw(ArgumentError("the constants of the pattern are not indexed: call `Patterns.index_constants!` first"))
+  slot in state.constant_slots || push!(state.constant_slots, slot)
+  Symbol(:constant_, slot)
 end
 
 """
@@ -54,6 +70,20 @@ function build_dispatch_chain(program::Vector{Expr})
            Expr(:if, :(pc === $(UInt16(1))), program[1], tail)
 end
 
+"""
+    ematch_compile(p::Pat, pvars, direction)
+
+Compile pattern `p` to the definition of a function, the e-matcher of the pattern:
+
+    ematcher(g::EGraph, rule_idx::Int, root_id::Id, ws::Workspace)::Int
+
+It searches the e-class `root_id` of `g` for the pattern and returns the number
+of matches, appending one record per match to `ws.matches`. It returns as soon
+as `ws.limit` matches were found. All scratch memory is taken from `ws`, where
+`ws.constants` must hold the ids, in `g`, of the constants of the rule.
+
+The constants of `p` must have been indexed with `Patterns.index_constants!`.
+"""
 function ematch_compile(p, pvars, direction)
   # Create the compiler state with the right number of pattern variables
   state = EMatchCompilerState(; patvar_to_addr = fill(-1, length(pvars)))
@@ -67,40 +97,40 @@ function ematch_compile(p, pvars, direction)
 
   push!(state.program, yield_expr(state.patvar_to_addr, state.segment_patvar_syms, direction))
 
-  pat_constants_checks = check_constant_exprs!(Expr[], p)
-
-  # Declare local variables for segment buffer offsets (one per segment patvar).
-  # Initialized to typemax(UInt64) = "no previous push" sentinel.
+  # Declare local variables for the segment buffer offsets (one per segment patvar).
+  # typemax(UInt64) means "this instruction holds no segment in the buffer".
   seg_offset_decls = [:($(sym) = typemax(UInt64)) for (_, sym) in state.segment_patvar_syms]
+  seg_matches_decls = [:($(Symbol(sym, :_matches)) = 0) for (_, sym) in state.segment_patvar_syms]
 
-  # literal_hash locals: only for non-segment patvars (addr > 0)
-  lit_hash_decls = [:($(Symbol(:literal_hash, i)) = UInt64(0)) for i in state.patvar_to_addr if i > 0]
+  # literal_id locals: only for non-segment patvars (addr > 0)
+  literal_id_decls = [:($(Symbol(:literal_id, i)) = UInt64(0)) for i in state.patvar_to_addr if i > 0]
 
   quote
     function ($(gensym("ematcher")))(
       g::$(Metatheory.EGraphs.EGraph),
       rule_idx::Int,
       root_id::$(Metatheory.Id),
-      stack::$(Metatheory.OptBuffer){UInt16},
-      ematch_buffer::$(Metatheory.OptBuffer){UInt64},
-      seg_buf::$(Metatheory.OptBuffer){UInt64} = $(Metatheory.OptBuffer){UInt64}(0),
+      ws::$(Metatheory.Workspace),
     )::Int
-      # If the constants in the pattern are not all present in the e-graph, just return
-      $(pat_constants_checks...)
+      stack = ws.stack
+      ematch_buffer = ws.matches
+      seg_buf = ws.segments
+      match_limit = ws.limit
+      # The ids, in this e-graph, of the constants of the pattern
+      constants = ws.constants
+      $([:($(Symbol(:constant_, slot)) = constants[$slot]) for slot in state.constant_slots]...)
       # Initialize σ variables (e-classes memory) and enode iteration indexes
       $(make_memory(state.memsize, state.first_nonground)...)
       # Each node in the pattern can store an index of an enode to iterate the e-classes
       $([:($(Symbol(:enode_idx, i)) = 1) for i in state.enode_idx_addresses]...)
-      # Each non-segment pattern variable can yield a literal hash
-      $(lit_hash_decls...)
-      # Segment patvar offset locals: typemax = "no prior push" sentinel
+      # Each non-segment pattern variable can be bound to a literal, by the id of the constant
+      $(literal_id_decls...)
       $(seg_offset_decls...)
+      $(seg_matches_decls...)
 
       n_matches = 0
-      # Backtracking stack
-      stack_idx = 0
 
-      # Bit i set when pattern variable i bound to a literal hash (not an e-class id).
+      # Bit i set when pattern variable i is bound to a literal (not to an e-class id).
       isliteral_bitvec = UInt64(0)
 
       # Instruction 0 is used to return when  the backtracking stack is empty.
@@ -129,21 +159,6 @@ function ematch_compile(p, pvars, direction)
       return -1
     end
   end
-end
-
-"""Emit early `return 0` checks when ground constants from `pat` are absent from the e-graph."""
-function check_constant_exprs!(buf, pat::Pat)
-  if pat.type === PAT_LITERAL
-    push!(buf, :(has_constant(g, $(pat.head_hash)) || return 0))
-  elseif pat.type === PAT_EXPR
-    if !(pat.head isa Pat)
-      push!(buf, :(has_constant(g, $(pat.head_hash)) || has_constant(g, $(pat.name_hash)) || return 0))
-    end
-    for child in pat.children
-      check_constant_exprs!(buf, child)
-    end
-  end
-  buf
 end
 
 
@@ -209,6 +224,14 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
     return
   end
 
+  if p.head isa Pat
+    push!(
+      state.program,
+      :(throw(ArgumentError($("A pattern variable can not be the operation of a term in an e-graph pattern: $p"))); return 0),
+    )
+    return
+  end
+
   # Route to segment variant when any immediate child is a segment variable
   if p.has_segment_children
     ematch_compile_segment_expr!(p, state, addr)
@@ -221,7 +244,7 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
   state.memsize += nargs
 
   push!(state.enode_idx_addresses, addr)
-  push!(state.program, bind_expr(addr, p, memrange))
+  push!(state.program, bind_expr(state, addr, p, memrange))
   for (i, child_p) in enumerate(arguments(p))
     ematch_compile!(child_p, state, memrange[i])
   end
@@ -277,7 +300,7 @@ function ematch_compile_segment_expr!(p::Pat, state::EMatchCompilerState, addr::
   push!(state.enode_idx_addresses, addr)
 
   # Emit the segment bind instruction
-  push!(state.program, bind_segment_expr(addr, p, fixed_addr_range, seg_offset_sym, n_prefix, n_suffix, n_min))
+  push!(state.program, bind_segment_expr(state, addr, p, fixed_addr_range, seg_offset_sym, n_prefix, n_suffix, n_min))
 
   # Compile each fixed child at its allocated σ address
   fixed_slot = 1
@@ -319,8 +342,10 @@ end
 # Actual Instructions
 # ==============================================================
 
-function bind_expr(addr::Int, p::Pat, memrange)
+function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange)
   @assert p.type === PAT_EXPR
+  head_id = constant_sym!(state, p.head_slot)
+  name_id = constant_sym!(state, p.name_slot)
   quote
     eclass = g[$(Symbol(:σ, addr))]
     eclass_length = length(eclass.nodes)
@@ -329,9 +354,9 @@ function bind_expr(addr::Int, p::Pat, memrange)
 
       n = @inbounds eclass.nodes[$(Symbol(:enode_idx, addr))]
 
-      v_flags(n) === $(v_flags(p.n)) || @goto $(Symbol(:skip_node, addr))
-      v_signature(n) === $(v_signature(p.n)) || @goto $(Symbol(:skip_node, addr))
-      v_head(n) === $(v_head(p.n)) || (v_head(n) === $(p.name_hash) || @goto $(Symbol(:skip_node, addr)))
+      v_flags(n) === $(pattern_flags(p)) || @goto $(Symbol(:skip_node, addr))
+      v_signature(n) === v_make_signature($name_id, $(arity(p))) || @goto $(Symbol(:skip_node, addr))
+      v_head(n) === $head_id || (v_head(n) === $name_id || @goto $(Symbol(:skip_node, addr)))
 
       # Node has matched.
       $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
@@ -355,18 +380,27 @@ end
 """
 Bind instruction for a PAT_EXPR containing one segment variable.
 
-On each entry (including re-entries after backtracking), restores `seg_buf` to its
-pre-push position using the `typemax(UInt64)` sentinel protocol:
-  - `typemax(UInt64)` means "no previous push at this level" (first entry or after exhaustion).
-  - Any other value is the `seg_buf.i` saved before the previous successful push.
+The children matched by the segment variable are written to the segment buffer
+as `[length, e-class ids...]`, and matches refer to them by their offset.
 
-# EXPENSIVE: this instruction iterates all e-nodes in an e-class and writes to seg_buf.
+When the instruction is entered again after backtracking, the segment it wrote
+before can be dropped from the buffer only if no match was produced in the
+meantime: every match produced since refers to it. `seg_offset` is the offset
+of the segment written by this instruction (`typemax(UInt64)` if none) and
+`seg_offset_matches` the number of matches found when it was written.
+
+# EXPENSIVE: this instruction iterates all e-nodes in an e-class and writes to the segment buffer.
 # Called once per candidate e-class per iteration. Cost is proportional to eclass size.
 """
 function bind_segment_expr(
+  state::EMatchCompilerState,
   addr::Int, p::Pat, fixed_addr_range, seg_offset_sym::Symbol,
   n_prefix::Int, n_suffix::Int, n_min::Int,
 )
+  head_id = constant_sym!(state, p.head_slot)
+  name_id = constant_sym!(state, p.name_slot)
+  seg_matches_sym = Symbol(seg_offset_sym, :_matches)
+
   # Assignment expressions for fixed prefix children:
   #   σ[fixed_addr_range[i]] = n.data[VECEXPR_META_LENGTH + i]  for i in 1:n_prefix
   prefix_assigns = [
@@ -388,11 +422,10 @@ function bind_segment_expr(
   seg_start_data_idx = VECEXPR_META_LENGTH + n_prefix + 1
 
   quote
-    # --- Buffer restore protocol ---
-    # On re-entry after backtracking: typemax sentinel absent → restore to pre-push position,
-    # undoing this segment's data AND any inner segment data pushed after it.
-    if $(seg_offset_sym) != typemax(UInt64)
-      seg_buf.i = Int($(seg_offset_sym))
+    # Drop the segment written by the previous visit of this instruction, and the
+    # segments written after it, unless a match that refers to them was produced.
+    if $(seg_offset_sym) != typemax(UInt64) && $(seg_matches_sym) == n_matches
+      Metatheory.truncate!(seg_buf, Int($(seg_offset_sym)))
     end
 
     eclass = g[$(Symbol(:σ, addr))]
@@ -403,17 +436,19 @@ function bind_segment_expr(
       n = @inbounds eclass.nodes[$(Symbol(:enode_idx, addr))]
       $(Symbol(:enode_idx, addr)) += 1
 
-      # Check flags, head, and minimum required arity
-      v_flags(n) === $(v_flags(p.n)) || @goto $(Symbol(:skip_seg_node, addr))
-      v_head(n) === $(v_head(p.n)) || (v_head(n) === $(p.name_hash) || @goto $(Symbol(:skip_seg_node, addr)))
+      # Check flags, operation, and minimum required arity
+      v_flags(n) === $(pattern_flags(p)) || @goto $(Symbol(:skip_seg_node, addr))
+      v_signature_op(v_signature(n)) === $name_id || @goto $(Symbol(:skip_seg_node, addr))
+      v_head(n) === $head_id || (v_head(n) === $name_id || @goto $(Symbol(:skip_seg_node, addr)))
       v_arity(n) >= $n_min || @goto $(Symbol(:skip_seg_node, addr))
 
       # Assign fixed prefix children
       $(prefix_assigns...)
 
-      # Save pre-push position, then write [seg_len, child_ids...] to seg_buf.
+      # Remember where the segment is, then write [seg_len, child_ids...] to the segment buffer.
       # Uses push_many! for a single unsafe_copyto! instead of per-element pushes.
       $(seg_offset_sym) = UInt64(length(seg_buf))
+      $(seg_matches_sym) = n_matches
       let seg_len = v_arity(n) - $n_min
         push!(seg_buf, UInt64(seg_len))
         Metatheory.push_many!(seg_buf, n.data, $seg_start_data_idx, length(n.data) - $n_suffix)
@@ -438,33 +473,19 @@ end
 
 function check_var_expr(::Int, ::typeof(alwaystrue), idx::Int64)
   quote
-    # TODO: see if this is needed
-    # eclass = g[$(Symbol(:σ, addr))]
-    # for (j, n) in enumerate(eclass.nodes)
-    #   if !v_isexpr(n)
-    #     $(Symbol(:enode_idx, addr)) = j + 1
-    #     break
-    #   end
-    # end
     pc += 0x0001
     @goto compute
   end
 end
 
+"""
+A pattern variable with a predicate function is bound to an e-class
+for which `predicate(g, eclass)` holds.
+"""
 function check_var_expr(addr::Int, predicate::Function, idx::Int64)
   quote
     eclass = g[$(Symbol(:σ, addr))]
-    isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
-    $(Symbol(:literal_hash, addr)) = UInt64(0)
     if ($predicate)(g, eclass)
-      for (j, n) in enumerate(eclass.nodes)
-        if !v_isexpr(n)
-          $(Symbol(:enode_idx, addr)) = j + 1
-          $(Symbol(:literal_hash, addr)) = v_head(n)
-          isliteral_bitvec = v_bitvec_set(isliteral_bitvec, $idx)
-          break
-        end
-      end
       pc += 0x0001
       @goto compute
     end
@@ -477,7 +498,8 @@ end
 Generates a pattern matching expression that given a σ address `addr::Int`
 and a predicate checking a type `T`, iterates an e-class stored in the e-graph `g` at ID given by
 pattern-matcher local variable `σaddr`, and matches if the
-e-class contains at least a literal that is of type
+e-class contains at least a literal that is of type `T`. The variable is bound
+to the literal: one match is produced for each such literal in the e-class.
 """
 function check_var_expr(addr::Int, predicate::Base.Fix2{typeof(isa),<:Type}, idx::Int64)
   quote
@@ -492,7 +514,7 @@ function check_var_expr(addr::Int, predicate::Base.Fix2{typeof(isa),<:Type}, idx
         hn = Metatheory.EGraphs.get_constant(g, h)
         if $(predicate)(hn)
           $(Symbol(:enode_idx, addr)) += 1
-          $(Symbol(:literal_hash, addr)) = h
+          $(Symbol(:literal_id, addr)) = h
           isliteral_bitvec = v_bitvec_set(isliteral_bitvec, $idx)
           pc += 0x0001
           @goto compute
@@ -501,14 +523,14 @@ function check_var_expr(addr::Int, predicate::Base.Fix2{typeof(isa),<:Type}, idx
 
       # This node did not match. Try next node; clear stale literal state for this variable.
       isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
-      $(Symbol(:literal_hash, addr)) = UInt64(0)
+      $(Symbol(:literal_id, addr)) = UInt64(0)
       $(Symbol(:enode_idx, addr)) += 1
       @goto backtrack
     end
 
     # Restart from first option
     isliteral_bitvec = v_bitvec_clear(isliteral_bitvec, $idx)
-    $(Symbol(:literal_hash, addr)) = UInt64(0)
+    $(Symbol(:literal_id, addr)) = UInt64(0)
     $(Symbol(:enode_idx, addr)) = 1
     @goto backtrack
   end
@@ -534,7 +556,7 @@ end
 function lookup_expr(addr::Int, p::Pat)
   @assert p.type === PAT_EXPR || p.type === PAT_LITERAL
   quote
-    ecid = lookup_pat(g, $p)
+    ecid = Metatheory.EGraphs.lookup_pat(g, $p, ws)
     if ecid > 0
       $(Symbol(:σ, addr)) = ecid
       pc += 0x0001
@@ -545,13 +567,13 @@ function lookup_expr(addr::Int, p::Pat)
 end
 
 """
-Yield instruction: push one match record to `ematch_buffer`.
+Yield instruction: push one match record to the match buffer.
 
 Record layout (N = number of patvars):
   [root_id, signed_rule_idx, isliteral_bitvec, binding_1, ..., binding_N]
 
-For regular patvars: binding_i = e-class ID or literal hash (as before).
-For segment patvars: binding_i = offset into rule.segment_buffer where
+For regular patvars: binding_i = e-class ID, or the id of the constant when the variable is bound to a literal.
+For segment patvars: binding_i = offset into the segment buffer where
   [seg_len, child_id_1, ..., child_id_seg_len] is stored.
 """
 function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol}, direction::Int)
@@ -561,22 +583,21 @@ function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol}, direc
       seg_sym = segment_patvar_syms[i]
       :(push!(ematch_buffer, $(seg_sym)))
     else
-      # Regular patvar: push e-class ID or literal hash
+      # Regular patvar: push e-class ID or the id of the literal
       :(push!(
         ematch_buffer,
-        v_bitvec_check(isliteral_bitvec, $i) ? $(Symbol(:literal_hash, addr)) : $(Symbol(:σ, addr)),
+        v_bitvec_check(isliteral_bitvec, $i) ? $(Symbol(:literal_id, addr)) : $(Symbol(:σ, addr)),
       ))
     end
   end
   quote
-    g.needslock && lock(g.lock)
     push!(ematch_buffer, root_id)
     push!(ematch_buffer, reinterpret(UInt64, rule_idx * $direction))
     push!(ematch_buffer, isliteral_bitvec)
 
     $(push_exprs...)
     n_matches += 1
-    g.needslock && unlock(g.lock)
+    n_matches >= match_limit && return n_matches
     @goto backtrack
   end
 end

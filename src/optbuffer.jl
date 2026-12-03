@@ -57,5 +57,7 @@ end
 @inline Base.view(b::OptBuffer{T}, idx) where {T} = view(b.mem, idx)
 Base.isempty(b::OptBuffer{T}) where {T} = b.i === 0
 Base.empty!(b::OptBuffer{T}) where {T} = (b.i = 0)
+"Forget every element of `b` after the first `len` ones."
+@inline truncate!(b::OptBuffer, len::Int) = (b.i = len; b)
 @inline Base.length(b::OptBuffer{T}) where {T} = b.i
 Base.iterate(b::OptBuffer{T}, i = 1) where {T} = i <= b.i ? (@inbounds b.mem[i], i + 1) : nothing

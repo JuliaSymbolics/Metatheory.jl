@@ -125,6 +125,35 @@ Base.hash(a::IdKey, h::UInt) = xor(a.val, h)
 Base.:(==)(a::IdKey, b::IdKey) = a.val == b.val
 
 """
+Key of the table of constants of an e-graph. Two constants are the same when
+[`Metatheory.same_constant`](@ref) says so: same type and `isequal`.
+"""
+struct ConstantKey
+  value::Any
+end
+
+Base.hash(k::ConstantKey, h::UInt) = hash(typeof(k.value), hash(k.value, h))
+Base.:(==)(a::ConstantKey, b::ConstantKey) = same_constant(a.value, b.value)
+Base.isequal(a::ConstantKey, b::ConstantKey) = same_constant(a.value, b.value)
+
+"""
+The constants of an e-graph: the literals and the operations of its terms.
+
+Every constant has an id, its position in `values`. E-nodes refer to constants
+by id, so that they fit in a flat vector of unsigned integers ([`VecExpr`](@ref)).
+Ids are exact: different constants always have different ids, also when their
+hashes collide.
+"""
+struct Constants
+  values::Vector{Any}
+  ids::Dict{ConstantKey,Id}
+  "Symbols are by far the most common constants: they are looked up here, without boxing a key."
+  symbol_ids::Dict{Symbol,Id}
+end
+
+Constants() = Constants(Any[], Dict{ConstantKey,Id}(), Dict{Symbol,Id}())
+
+"""
     EGraph{ExpressionType,Analysis}
 
 A concrete type representing an *e-graph*.
@@ -167,14 +196,13 @@ mutable struct EGraph{ExpressionType,Analysis}
   memo::Dict{VecExpr,Id}
 
   """
-  hashcons the constants in the e-graph
+  the constants in the e-graph
 
-  For performance reasons, the "head" of an e-node is stored in the e-node as a
-  hash (so that it fits in a flat vector of unsigned integers
-  ([`VecExpr`](@ref))) and this dictionary is used to get the actual Julia
-  object of the head when extracting terms.
+  The "head" of an e-node is stored in the e-node as the id of a constant, and
+  this table is used to get the actual Julia object of the head when
+  extracting terms.
   """
-  constants::Dict{UInt64,Any}
+  constants::Constants
 
   """
   Nodes which need to be processed for rebuilding. The id is the id of the enode, not the canonical id of the eclass.
@@ -216,7 +244,7 @@ Construct an EGraph from a starting symbolic expression `expr`.
 function EGraph{ExpressionType,Analysis}(; needslock::Bool = false) where {ExpressionType,Analysis}
   classes = Dict{IdKey,EClass{Analysis}}(); sizehint!(classes, 64)
   memo = Dict{VecExpr,Id}(); sizehint!(memo, 64)
-  constants = Dict{UInt64,Any}(); sizehint!(constants, 16)
+  constants = Constants()
   classes_by_op = Dict{IdKey,Vector{Id}}(); sizehint!(classes_by_op, 32)
   EGraph{ExpressionType,Analysis}(
     UnionFind(),
@@ -261,23 +289,54 @@ end
 @inline make(::EGraph, ::VecExpr) = nothing
 @inline modify!(::EGraph, ::EClass{Analysis}) where {Analysis} = nothing
 
-@inline get_constant(@nospecialize(g::EGraph), hash::UInt64) = g.constants[hash]
-@inline has_constant(@nospecialize(g::EGraph), hash::UInt64)::Bool = haskey(g.constants, hash)
+"""
+    get_constant(g::EGraph, id::Id)
+
+The constant of `g` with the given id: the id found in the head of an e-node
+([`v_head`](@ref)) is the id of its operation, or of its value if the e-node is a literal.
+"""
+@inline get_constant(@nospecialize(g::EGraph), id::Id) = g.constants.values[id]
+
+"Is `id` the id of a constant of `g`?"
+@inline has_constant(@nospecialize(g::EGraph), id::Id)::Bool = 0 < id <= length(g.constants.values)
 
 @inline needs_operation_quoting(g::EGraph) = false
 @inline needs_operation_quoting(g::EGraph{Expr}) = true
 
-# Why does one of these use `get!` and the other use `setindex!`?
+"""
+    constant_id(g::EGraph, c)::Id
 
-@inline function add_constant!(@nospecialize(g::EGraph), @nospecialize(c))::Id
-  h = hash(c)
-  get!(g.constants, h, c)
-  h
+The id of constant `c` in `g`, or `0` if `g` does not have the constant.
+"""
+constant_id(g::EGraph, c::Symbol)::Id = get(g.constants.symbol_ids, c, Id(0))
+constant_id(g::EGraph, @nospecialize(c))::Id = get(g.constants.ids, ConstantKey(c), Id(0))
+
+"""
+    add_constant!(g::EGraph, c)::Id
+
+The id of constant `c` in `g`. The constant is added to `g` if it is not there yet.
+"""
+function add_constant!(g::EGraph, c::Symbol)::Id
+  constants = g.constants
+  id = get(constants.symbol_ids, c, Id(0))
+  if iszero(id)
+    push!(constants.values, c)
+    id = Id(length(constants.values))
+    constants.symbol_ids[c] = id
+  end
+  id
 end
 
-@inline function add_constant_hashed!(@nospecialize(g::EGraph), @nospecialize(c), h::UInt64)::Id
-  g.constants[h] = c
-  h
+function add_constant!(g::EGraph, @nospecialize(c))::Id
+  constants = g.constants
+  key = ConstantKey(c)
+  id = get(constants.ids, key, Id(0))
+  if iszero(id)
+    push!(constants.values, c)
+    id = Id(length(constants.values))
+    constants.ids[key] = id
+  end
+  id
 end
 
 
@@ -409,9 +468,11 @@ function addexpr!(g::EGraph, se)::Id
   v_set_flag!(n, VECEXPR_FLAG_ISTREE)
   iscall(e) && v_set_flag!(n, VECEXPR_FLAG_ISCALL)
   h = iscall(e) ? operation(e) : head(e)
-  v_set_head!(n, add_constant!(g, h))
-  # get the signature from op and arity
-  v_set_signature!(n, hash(maybe_quote_operation(h), hash(ar)))
+  head_id = add_constant!(g, h)
+  v_set_head!(n, head_id)
+  # The signature is made of the quoted operation and of the arity
+  quoted_h = maybe_quote_operation(h)
+  v_set_signature!(n, v_make_signature(quoted_h === h ? head_id : add_constant!(g, quoted_h), ar))
   for i in v_children_range(n)
     @inbounds n[i] = addexpr!(g, args[i - VECEXPR_META_LENGTH])
   end
@@ -632,32 +693,45 @@ end
 # Thanks to Max Willsey and Yihong Zhang
 
 """
+    lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
+
 Given a ground pattern, which is a pattern that has no pattern variables, find
-the eclass id in the egraph that represents that ground pattern.
+the eclass id in the egraph that represents that ground pattern, or `0` if
+there is none. `ws.constants` holds the ids in `g` of the constants of the rule
+that `p` belongs to.
 """
-function lookup_pat(g::EGraph{ExpressionType}, p::Pat)::Id where {ExpressionType}
+function lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
+  constants = ws.constants
   if p.type === PAT_LITERAL
-    # TODO avoid using enode vector for lookup, just try using hash
-    return has_constant(g, p.head_hash) ? lookup(g, p.n) : 0
+    return lookup(g, scratch_node!(ws, Id(0), Id(0), constants[p.head_slot], 0))
   end
   @assert p.type === PAT_EXPR && p.isground
 
-  args = children(p)
-  h = v_head(p.n)
-
-  has_op = has_constant(g, h) || (h != p.name_hash && has_constant(g, p.name_hash))
-  has_op || return 0
-
-  for i in v_children_range(p.n)
-    @inbounds p.n[i] = lookup_pat(g, args[i - VECEXPR_META_LENGTH])
-    p.n[i] <= 0 && return 0
+  ids = ws.ids
+  base = length(ids)
+  for child in p.children
+    id = lookup_pat(g, child, ws)
+    if iszero(id)
+      truncate!(ids, base)
+      return id
+    end
+    push!(ids, id)
   end
 
-  id = lookup(g, p.n)
-  if id <= 0 && h != p.name_hash
-    v_set_head!(p.n, p.name_hash)
-    id = lookup(g, p.n)
-    v_set_head!(p.n, p.head_hash)
+  ar = length(p.children)
+  head_id = constants[p.head_slot]
+  name_id = constants[p.name_slot]
+  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), head_id, ar)
+  for i in 1:ar
+    @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
+  end
+  truncate!(ids, base)
+
+  # The operation of the term can be the object or its name
+  id = lookup(g, n)
+  if iszero(id) && head_id != name_id
+    v_set_head!(n, name_id)
+    id = lookup(g, n)
   end
   id
 end

@@ -1,35 +1,29 @@
 using Metatheory
-using Metatheory: OptBuffer
+using Metatheory.EGraphs: ematch
 using Test
 
 # ============================================================
 # Unit tests for segment e-matching
 # ============================================================
 
-b = OptBuffer{UInt64}(64)
-
 @testset "Segment: f(~~xs) ematcher matches any arity" begin
   r = @rule f(~~xs) --> g(~~xs)
 
   # Zero children
   g0 = EGraph(:(f()))
-  @test r.ematcher_left!(g0, 0, g0.root, r.stack, b, r.segment_buffer) == 1
-  empty!(r.segment_buffer)
+  @test ematch(g0, r, g0.root) == 1
 
   # One child
   g1 = EGraph(:(f(a)))
-  @test r.ematcher_left!(g1, 0, g1.root, r.stack, b, r.segment_buffer) == 1
-  empty!(r.segment_buffer)
+  @test ematch(g1, r, g1.root) == 1
 
   # Three children
   g3 = EGraph(:(f(a, b, c)))
-  @test r.ematcher_left!(g3, 0, g3.root, r.stack, b, r.segment_buffer) == 1
-  empty!(r.segment_buffer)
+  @test ematch(g3, r, g3.root) == 1
 
   # Wrong head — no match
   gh = EGraph(:(h(a, b)))
-  @test r.ematcher_left!(gh, 0, gh.root, r.stack, b, r.segment_buffer) == 0
-  empty!(r.segment_buffer)
+  @test ematch(gh, r, gh.root) == 0
 end
 
 @testset "Segment: f(~~xs) --> g(~~xs) saturation" begin
@@ -150,4 +144,34 @@ end
   g = EGraph(:(a * (b * (1 * c))))
   saturate!(g, comm_monoid)
   @test in_same_class(g, g.root, addexpr!(g, :((a * b) * c)))
+end
+
+@testset "Segment: every e-node of an e-class is matched" begin
+  t = @theory begin
+    f(~~xs) --> g(~~xs)
+  end
+
+  # f(a, b, c) and f(d, e) are in the same e-class, both must be rewritten
+  g2 = EGraph(:(f(a, b, c)))
+  union!(g2, g2.root, addexpr!(g2, :(f(d, e))))
+  rebuild!(g2)
+  saturate!(g2, t)
+  @test in_same_class(g2, g2.root, addexpr!(g2, :(g(a, b, c))))
+  @test in_same_class(g2, g2.root, addexpr!(g2, :(g(d, e))))
+end
+
+@testset "Segment: nested segments, every combination is matched" begin
+  t = @theory begin
+    f(~~xs, g(~~ys)) --> h(k(~~xs), k(~~ys))
+  end
+
+  # {f(a, G), f(c, d, G)} where G = {g(b), g(e, e)}: 2 x 2 matches
+  eg = EGraph(:(f(a, g(b))))
+  union!(eg, eg.root, addexpr!(eg, :(f(c, d, g(b)))))
+  union!(eg, addexpr!(eg, :(g(b))), addexpr!(eg, :(g(e, e))))
+  rebuild!(eg)
+  saturate!(eg, t)
+  for rewritten in (:(h(k(a), k(b))), :(h(k(a), k(e, e))), :(h(k(c, d), k(b))), :(h(k(c, d), k(e, e))))
+    @test in_same_class(eg, eg.root, addexpr!(eg, rewritten))
+  end
 end

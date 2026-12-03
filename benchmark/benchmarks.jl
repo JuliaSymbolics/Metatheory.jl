@@ -167,12 +167,8 @@ SUITE["calc_logic"]["demorgan"] = begin
   @eval @benchmarkable $quoted_expr
 end
 
-# TODO FIXME After https://github.com/JuliaSymbolics/Metatheory.jl/pull/261/ the order of application of
-# matches in ematch_buffer has been reversed. There is likely some issue in rebuilding such that the
-# order of application of rules changes the resulting e-graph, while this should not be the case.
-# See comments in https://github.com/JuliaSymbolics/Metatheory.jl/pull/261#pullrequestreview-2609050078
 SUITE["calc_logic"]["freges_theorem"] = begin
-  quoted_expr = :(prove((reverse(calculational_logic_theory)), ex_frege, 2, 10))
+  quoted_expr = :(prove(calculational_logic_theory, ex_frege, 2, 10))
   @eval check_result($quoted_expr, true, "calc_logic/freges_theorem")
   @eval @benchmarkable $quoted_expr
 end

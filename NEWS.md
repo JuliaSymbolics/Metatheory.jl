@@ -1,5 +1,18 @@
 # 3.0
-- Updated TermInterface to 1.0.1
+- Updated TermInterface to 2.0
+- The constants of an e-graph are identified exactly, by type and `isequal`: `1`, `1.0` and `true` are different constants, and so are two values whose hashes collide. A literal in a rule only matches constants of its own type. ([#287](https://github.com/JuliaSymbolics/Metatheory.jl/issues/287), [#271](https://github.com/JuliaSymbolics/Metatheory.jl/issues/271))
+- `BackoffScheduler` behaves like the one of egg: a rule is banned on the number of its own matches, the matches of a rule that gets banned are discarded, and the search for a rule stops at its match limit. ([#248](https://github.com/JuliaSymbolics/Metatheory.jl/issues/248))
+- Schedulers: new `match_limit(scheduler, rule_idx)`. `inform!(scheduler, rule_idx, n_matches)` returns `false` to discard the matches of the rule, and `inform!(scheduler, rule_idx, eclass_id, n_matches)` gets the number of matches found in the e-class. `FreezingScheduler` now bans e-classes. `ScoredScheduler`, which was never defined, is no longer exported.
+- `saturate!` reports `:saturated` only after an iteration that changed nothing in the e-graph, and accepts any vector of rules.
+- Rules and patterns hold no scratch memory: a theory can be used by many tasks at the same time ([#224](https://github.com/JuliaSymbolics/Metatheory.jl/issues/224)), and a rule by its own predicates. Compiled e-matchers are called as `ematcher(g, rule_idx, root_id, ws::Workspace)`; `EGraphs.ematch(g, rule, id)` counts the matches of a rule in an e-class.
+- A predicate written on one occurrence of a pattern variable holds for all its occurrences ([#246](https://github.com/JuliaSymbolics/Metatheory.jl/issues/246)). Predicates of segment variables (`~~x::p`) work.
+- A pattern variable that only appears on the right-hand side of a `-->` rule is an error when the rule is defined ([#266](https://github.com/JuliaSymbolics/Metatheory.jl/issues/266)).
+- In dynamic rules (`=>`) applied to e-graphs, a variable with a predicate function is always bound to an e-class, and a segment variable to a vector of e-classes.
+- Anti-rules (`!=`) no longer add e-nodes to the e-graph.
+- Segment variables in e-graphs match every e-node of an e-class.
+- `@rule` and `@theory` work in modules that only `import Metatheory`.
+- Extraction chooses between e-nodes of the same cost without using hash values, so its result is the same on every version of Julia.
+- `lookup_pat` is no longer exported.
 
 # 2.0
 - No longer dispatch against types, but instead dispatch against objects.

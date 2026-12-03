@@ -1,0 +1,115 @@
+using Metatheory, Test
+using Metatheory.Schedulers
+
+nnodes(g::EGraph) = sum(length(c.nodes) for c in values(g.classes))
+
+@testset "Saturation is reported only when an iteration changes nothing" begin
+  # The second iteration merges two e-classes without adding an e-node, and
+  # only that makes the last rule match.
+  t = @theory a begin
+    p(a) --> q(a)
+    q(a) --> a
+    k(q(a)) --> done(a)
+  end
+  g = EGraph(:(p(x)))
+  k = addexpr!(g, :(k(x)))
+  report = saturate!(g, t, SaturationParams(scheduler = SimpleScheduler))
+  @test report.reason === :saturated
+  @test in_same_class(g, k, addexpr!(g, :(done(x))))
+end
+
+@testset "Anti-rules do not change the e-graph" begin
+  t = @theory a begin
+    !a != a
+  end
+  g = EGraph(:(p && q))
+  report = saturate!(g, t, SaturationParams(scheduler = SimpleScheduler))
+  @test report.reason === :saturated
+  @test length(g.classes) == 3
+  @test nnodes(g) == 3
+end
+
+@testset "Any vector of rules is a theory" begin
+  r = @rule a b a + b == b + a
+  g = EGraph(:(x + y))
+  saturate!(g, [r])
+  @test in_same_class(g, g.root, addexpr!(g, :(y + x)))
+end
+
+@testset "BackoffScheduler bans a rule on its own matches, and discards them" begin
+  xs = [Symbol(:x, i) for i in 1:10]
+  function egraph()
+    g = EGraph(:(h(y)))
+    foreach(x -> addexpr!(g, :(f($x))), xs)
+    g
+  end
+  t = @theory a begin
+    f(a) --> g(a) # 10 matches
+    h(a) --> k(a) # 1 match
+  end
+  rewritten(g, x) = in_same_class(g, addexpr!(g, :(f($x))), addexpr!(g, :(g($x))))
+  schedulerparams = (match_limit = 3, ban_length = 2)
+
+  # The first rule has more matches than the limit: none of them is applied.
+  # The second rule is not affected.
+  g = egraph()
+  saturate!(g, t, SaturationParams(; timeout = 1, schedulerparams))
+  @test in_same_class(g, g.root, addexpr!(g, :(k(y))))
+  @test !any(x -> rewritten(g, x), xs)
+
+  # Every ban doubles the limit of the rule, until its matches fit. Iterations
+  # are not wasted waiting for a ban to finish when nothing else can be done:
+  # ban, ban again with limit 6, apply with limit 12, find that nothing changes.
+  g = egraph()
+  report = saturate!(g, t, SaturationParams(; timeout = 20, schedulerparams))
+  @test report.reason === :saturated
+  @test report.iterations == 5
+  @test all(x -> rewritten(g, x), xs)
+end
+
+@testset "FreezingScheduler stops searching the e-classes that grow too much" begin
+  t = @theory a b c begin
+    a + b == b + a
+    a + (b + c) == (a + b) + c
+  end
+  ex = :(a + (b + (c + (d + e))))
+
+  g = EGraph(ex)
+  s = FreezingScheduler(g, t; default_eclass_size_limit = 1, default_eclass_ban_length = 2)
+  union!(g, g.root, addexpr!(g, :z))
+  rebuild!(g)
+  setiter!(s, 1)
+  @test cansearch(s, 1, g.root)
+  inform!(s, 1, g.root, 1) # the e-class has 2 e-nodes, more than the limit
+  @test !cansearch(s, 1, g.root)
+  setiter!(s, 4)
+  @test cansearch(s, 1, g.root)
+
+  # It is used by equality saturation
+  simple, frozen = EGraph(ex), EGraph(ex)
+  saturate!(simple, t, SaturationParams(timeout = 6, scheduler = SimpleScheduler))
+  saturate!(
+    frozen,
+    t,
+    SaturationParams(timeout = 6, scheduler = FreezingScheduler, schedulerparams = (default_eclass_size_limit = 2,)),
+  )
+  @test nnodes(frozen) < nnodes(simple)
+end
+
+@testset "A theory can be used by many tasks at the same time" begin
+  # https://github.com/JuliaSymbolics/Metatheory.jl/issues/224
+  t = @theory a b c begin
+    a + b == b + a
+    a * b == b * a
+    a + (b + c) == (a + b) + c
+    a * (b * c) == (a * b) * c
+  end
+  function saturated_size()
+    g = EGraph{Expr}(:(1 + (2 + (3 + (4 + (5 + 6))))))
+    saturate!(g, t, SaturationParams(timeout = 100, timer = false))
+    (length(g.classes), nnodes(g))
+  end
+  expected = saturated_size()
+  sizes = fetch.([Threads.@spawn saturated_size() for _ in 1:64])
+  @test all(==(expected), sizes)
+end

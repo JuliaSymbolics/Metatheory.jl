@@ -19,6 +19,8 @@ Base.@kwdef mutable struct MatchCompilerState
   are remaining in the tail of the pattern term, to avoid matching extra terms
   """
   current_term_n_remaining::Int = 0
+  "Number of instructions that can backtrack (each holds at most one entry of the stack at a time)"
+  n_backtrack_points::Int = 0
 end
 
 """
@@ -30,7 +32,11 @@ returns an `Expr` containing a function definition.
 The returned compiled pattern matching function will accept:
   - `_term_being_matched`, being the term that will be matched.
   - `_callback`, a function that will be called on successful match, that should accepts `n` arguments (the number of pattern variables of `p`).
-  - `stack`: an [`OptBuffer`](@ref) used to avoid re-allocating the instruction pointer stack.
+
+The matcher keeps its backtracking stack in a local tuple: the depth of the
+stack is known when the pattern is compiled. A matcher therefore shares no
+state between calls and can be called from many tasks at once, or again from
+inside one of its own predicates.
 """
 function match_compile(p::Pat, pvars)::Expr
   state = MatchCompilerState(; pvars_bound = fill(false, length(pvars)))
@@ -46,20 +52,17 @@ function match_compile(p::Pat, pvars)::Expr
   push!(state.program, match_yield_expr(state, pvars))
 
   quote
-    function ($(gensym("matcher")))(_term_being_matched, _callback::Function, stack::$(OptBuffer{UInt16}))
+    function ($(gensym("matcher")))(_term_being_matched, _callback::Function)
       # Assign and empty the variables for patterns
       $([:($(varname(var)) = nothing) for var in setdiff(pvars, first.(state.segments))]...)
 
       # Initialize the variables needed in the outermost scope (accessible by instruction blocks)
       $([:(local $(Symbol(k)) = $v) for (k, v) in state.variables]...)
 
-      # Backtracking stack
-      local stack_idx = 0
-
-      # Instruction 0 is used to return when  the backtracking stack is empty.
-      # We start from 1.
-      empty!(stack)
-      push!(stack, 0x0000)
+      # Backtracking stack. Entry 1 is instruction 0, which is used to
+      # return when the backtracking stack is empty. We start from 1.
+      local _stack = $(ntuple(_ -> 0x0000, 1 + state.n_backtrack_points))
+      local _stack_top = 1
       local pc = 0x0001
 
       # We goto this label when:
@@ -80,7 +83,8 @@ function match_compile(p::Pat, pvars)::Expr
       error("unreachable code!")
 
       @label backtrack
-      pc = pop!(stack)
+      pc = _stack[_stack_top]
+      _stack_top -= 1
       @goto compute
     end
   end
@@ -344,13 +348,15 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
   tsym = make_coord_symbol(coordinate[1:(end - 1)])
   tsym_args = Symbol(tsym, :_args)
   n_dropped_sym = Symbol(varname(patvar.name), :_n_dropped)
+  state.n_backtrack_points += 1
 
   quote
     start_idx = $(get_idx(coordinate, segments_so_far))
     end_idx = length($tsym_args) - $(state.current_term_n_remaining)
 
     if end_idx - $n_dropped_sym >= start_idx - 1
-      push!(stack, pc)
+      _stack_top += 1
+      _stack = Base.setindex(_stack, pc, _stack_top)
 
       # $(patvar.name) = view($tsym_args, start_idx:(end_idx - $n_dropped_sym))
       $(Symbol(varname(patvar.name), :_start)) = start_idx

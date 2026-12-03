@@ -1,5 +1,5 @@
 using Metatheory
-using Metatheory: OptBuffer
+using Metatheory.EGraphs: ematch
 using Test
 using Metatheory.Library
 
@@ -7,54 +7,52 @@ using Metatheory.Library
 
 include("../../examples/prove.jl")
 
-b = OptBuffer{UInt64}(10)
-
 @testset "Simple Literal" begin
   r = @rule 2 --> true
   g = EGraph(2)
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 end
 
 @testset "Composite Ground Terms" begin
   r = @rule f(2, 3) --> true
   g = EGraph(:(f(2, 3)))
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
-  @test r.ematcher_left!(g, 0, Id(1), r.stack, b) == 0
-  @test r.ematcher_left!(g, 0, Id(2), r.stack, b) == 0
+  @test ematch(g, r, g.root) == 1
+  @test ematch(g, r, Id(1)) == 0
+  @test ematch(g, r, Id(2)) == 0
 
   g = EGraph(:(f(2, 4)))
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 0
-  @test r.ematcher_left!(g, 0, Id(1), r.stack, b) == 0
-  @test r.ematcher_left!(g, 0, Id(2), r.stack, b) == 0
+  @test ematch(g, r, g.root) == 0
+  @test ematch(g, r, Id(1)) == 0
+  @test ematch(g, r, Id(2)) == 0
 
 
   r = @rule f(2, h(3, 4)) --> true
   g = EGraph(:(f(2, h(3, 4))))
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
-  @test r.ematcher_left!(g, 0, Id(1), r.stack, b) == 0
-  @test r.ematcher_left!(g, 0, Id(2), r.stack, b) == 0
+  @test ematch(g, r, g.root) == 1
+  @test ematch(g, r, Id(1)) == 0
+  @test ematch(g, r, Id(2)) == 0
 end
 
 @testset "Pattern Variables" begin
   g = EGraph(:(f(2, 1)))
   r = @rule ~a --> true
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
-  @test r.ematcher_left!(g, 0, Id(1), r.stack, b) == 1
-  @test r.ematcher_left!(g, 0, Id(2), r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
+  @test ematch(g, r, Id(1)) == 1
+  @test ematch(g, r, Id(2)) == 1
 end
 
 @testset "Type Assertions" begin
   r = @rule ~a::Int --> true
   g = EGraph(:(f(2, 1)))
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 0
+  @test ematch(g, r, g.root) == 0
 
   g = EGraph(:3)
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 
   new_id = addexpr!(g, :f)
   union!(g, g.root, new_id)
@@ -62,7 +60,7 @@ end
   new_id = addexpr!(g, 4)
   union!(g, g.root, new_id)
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 2
+  @test ematch(g, r, g.root) == 2
 end
 
 @testset "Predicate Assertions" begin
@@ -78,13 +76,13 @@ end
     end
 
   g = EGraph(:(f(2, 1)))
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 0
+  @test ematch(g, r, g.root) == 0
 
   g = EGraph(:2)
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 
   g = EGraph(:3)
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 0
+  @test ematch(g, r, g.root) == 0
 
   new_id = addexpr!(g, :f)
   union!(g, g.root, new_id)
@@ -92,7 +90,7 @@ end
   new_id = addexpr!(g, 4)
   union!(g, g.root, new_id)
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 end
 
 
@@ -100,18 +98,18 @@ end
   g = EGraph(:(f(2, 1)))
   r = @rule f(2, ~a) --> true
 
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
-  @test r.ematcher_left!(g, 0, Id(1), r.stack, b) == 0
-  @test r.ematcher_left!(g, 0, Id(2), r.stack, b) == 0
+  @test ematch(g, r, g.root) == 1
+  @test ematch(g, r, Id(1)) == 0
+  @test ematch(g, r, Id(2)) == 0
 
   r = @rule f(~a, ~a) --> true
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 0
+  @test ematch(g, r, g.root) == 0
 
   g = EGraph(:(f(2, 2)))
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 
   g = EGraph(:(f(h(3, 4), h(3, 4))))
-  @test r.ematcher_left!(g, 0, g.root, r.stack, b) == 1
+  @test ematch(g, r, g.root) == 1
 end
 
 
@@ -348,4 +346,35 @@ end
   g = EGraph{Expr}(:foo)
   report = saturate!(g, failme)
   @test report.reason === :contradiction
+end
+
+never_true(::EGraph, ::EClass) = false
+always_true(::EGraph, ::EClass) = true
+
+@testset "Predicates of repeated pattern variables" begin
+  # https://github.com/JuliaSymbolics/Metatheory.jl/issues/246
+  # The predicate holds for the variable, whichever occurrence it is written on
+  for t in (
+    (@theory a begin
+      a::never_true / a --> 1
+    end),
+    (@theory a begin
+      a / a::never_true --> 1
+    end),
+  )
+    g = EGraph(:(x / x))
+    saturate!(g, t)
+    @test !in_same_class(g, g.root, addexpr!(g, 1))
+  end
+end
+
+@testset "Dynamic rules get e-classes for variables with a predicate function" begin
+  kinds = Set{Type}()
+  t = @theory a b begin
+    a::always_true * b => (push!(kinds, typeof(a), typeof(b)); nothing)
+  end
+  # `2` is a literal and `y` is not: both are passed as e-classes
+  g = EGraph(:(f(2 * x, y * x)))
+  saturate!(g, t, SaturationParams(timeout = 1))
+  @test kinds == Set{Type}([EClass{Nothing}])
 end

@@ -3,7 +3,6 @@ module Rules
 using TermInterface
 using Metatheory.Patterns
 using Metatheory.Patterns: to_expr
-using Metatheory: OptBuffer
 
 export RewriteRule,
   DirectedRule,
@@ -16,8 +15,6 @@ export RewriteRule,
   direct,
   direct_left_to_right,
   direct_right_to_left
-
-const STACK_SIZE = 512
 
 """
 Rules in Metatheory can be defined with the `@rule` macro.
@@ -71,15 +68,17 @@ Base.@kwdef struct RewriteRule{Op<:Function}
   ematcher_right!::Union{Nothing,Function} = nothing
   matcher_left::Function
   matcher_right::Union{Nothing,Function} = nothing
-  stack::OptBuffer{UInt16} = OptBuffer{UInt16}(STACK_SIZE)
   lhs_original = nothing
   rhs_original = nothing
   "true when any patvar in this rule is a segment variable (~~x)"
   has_segments::Bool = false
   "bit i is set when patvars[i] is a segment variable; used by instantiate_enode!"
   segment_patvars::BitVector = BitVector()
-  "per-rule segment storage; ematch writes offsets here, apply reads from it"
-  segment_buffer::OptBuffer{UInt64} = OptBuffer{UInt64}(64)
+  """
+  The operators and literals mentioned by the patterns of the rule.
+  An e-graph resolves them to its own constant ids once per saturation.
+  """
+  constants::Vector{Any} = Any[]
 end
 
 function --> end
@@ -106,13 +105,17 @@ function Base.show(io::IO, r::RewriteRule)
 end
 
 
-(r::DirectedRule)(term) = r.matcher_left(term, (bindings...) -> instantiate(term, r.right, bindings), r.stack)
-(r::DynamicRule)(term) = r.matcher_left(term, (bindings...) -> r.right_fun(term, nothing, bindings...), r.stack)
+(r::DirectedRule)(term) = r.matcher_left(term, (bindings...) -> instantiate(term, r.right, bindings))
+(r::DynamicRule)(term) = r.matcher_left(term, (bindings...) -> r.right_fun(term, nothing, bindings...))
 
 # ---------------------
 # Theories
 
 
+"""
+A theory is a collection of rewrite rules. Any `AbstractVector` of rules can be
+used where a theory is expected; `Theory` is the type built by `@theory`.
+"""
 const Theory = Vector{RewriteRule}
 
 # struct Theory
@@ -183,6 +186,7 @@ function Base.inv(r::RewriteRule)
     rhs_original = r.lhs_original,
     has_segments = r.has_segments,
     segment_patvars = r.segment_patvars,
+    constants = r.constants,
   )
 end
 
@@ -211,6 +215,7 @@ function direct(r::EqualityRule)
     rhs_original = r.rhs_original,
     has_segments = r.has_segments,
     segment_patvars = r.segment_patvars,
+    constants = r.constants,
   )
 end
 

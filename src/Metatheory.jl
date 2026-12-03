@@ -26,6 +26,15 @@ maybe_quote_operation(SomeType::UnionAll) == :SomeType
 Base.@inline maybe_quote_operation(x::Union{Function,DataType,UnionAll}) = nameof(x)
 Base.@inline maybe_quote_operation(x) = x
 
+"""
+    same_constant(a, b)
+
+Decide if two constants (literals or operators of terms) are the same constant.
+Constants are the same when they have the same type and are `isequal`, so `1`,
+`1.0` and `true` are three different constants, like `0` and `false`.
+"""
+Base.@inline same_constant(a, b) = typeof(a) === typeof(b) && isequal(a, b)
+
 include("docstrings.jl")
 
 include("vecexpr.jl")
@@ -33,6 +42,8 @@ include("vecexpr.jl")
 
 include("optbuffer.jl")
 export OptBuffer
+
+include("workspace.jl")
 
 const UNDEF_ID_VEC = Vector{Id}(undef, 0)
 
