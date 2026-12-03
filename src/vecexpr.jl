@@ -93,15 +93,23 @@ end
 
 """
 Compute the hash of a `VecExpr` and store it as the first element.
+
+E-nodes are a handful of machine words, and they are hashed all the time: every
+word goes through one multiplication and one shift. The hash does not depend
+on the version of Julia. It is never `0`, which means that the hash of the
+e-node is not known.
 """
 @inline function v_hash!(n::VecExpr)::Id
-  if iszero(n.data[1])
-    n.data[1] = hash(@view n.data[2:end])
-  else
-    # h = hash(@view n[2:end])
-    # @assert h == n[1]
-    n.data[1]
+  data = n.data
+  h = @inbounds data[1]
+  iszero(h) || return h
+  h = 0x9e3779b97f4a7c15
+  @inbounds for i in 2:length(data)
+    h = (h ⊻ data[i]) * 0xff51afd7ed558ccd
+    h ⊻= h >>> 32
   end
+  h = ifelse(iszero(h), 0x0000000000000001, h)
+  @inbounds data[1] = h
 end
 
 """The hash of the e-node."""

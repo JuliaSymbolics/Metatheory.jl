@@ -127,18 +127,46 @@ function ematch(g::EGraph, rule::RewriteRule, id::Id)::Int
 end
 
 """
+    @with_rule_type rule expr
+
+Evaluate `expr`, in which `rule` is used, with the concrete type of `rule`
+known to the compiler. A theory is a vector of rules of different types: used
+as it is, every field of a rule taken from a theory is read with a runtime
+lookup, and every function called with the rule is found by dynamic dispatch.
+"""
+macro with_rule_type(rule, expr)
+  rule, expr = esc(rule), esc(expr)
+  quote
+    if $rule isa DirectedRule
+      $expr
+    elseif $rule isa EqualityRule
+      $expr
+    elseif $rule isa DynamicRule
+      $expr
+    elseif $rule isa UnequalRule
+      $expr
+    else
+      $expr
+    end
+  end
+end
+
+"""
 Search the e-classes where `pattern` can match, with the e-matcher compiled
 from `pattern`. Returns the number of matches found, at most `limit`.
+
+The function is compiled for every e-matcher: calling it is the only dynamic
+dispatch of the search of a pattern.
 """
 function search_pattern!(
   g::EGraph,
-  ematcher!,
+  ematcher!::F,
   pattern::Pat,
   rule_idx::Int,
   scheduler::AbstractScheduler,
   ws::Workspace,
   limit::Int,
-)::Int
+)::Int where {F}
   n_matches = 0
   can_match(g, pattern, ws) || return n_matches
   for id in cached_ids(g, pattern, ws)
@@ -148,6 +176,22 @@ function search_pattern!(
     n_class_matches::Int = ematcher!(g, rule_idx, id, ws)
     n_matches += n_class_matches
     inform!(scheduler, rule_idx, id, n_class_matches)
+  end
+  n_matches
+end
+
+"Search both sides of `rule`, if it is bidirectional. Returns the number of matches found, at most `limit`."
+function search_rule!(
+  g::EGraph,
+  rule::RewriteRule,
+  rule_idx::Int,
+  scheduler::AbstractScheduler,
+  ws::Workspace,
+  limit::Int,
+)::Int
+  n_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, scheduler, ws, limit)::Int
+  if is_bidirectional(rule) && n_matches < limit
+    n_matches += search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, scheduler, ws, limit - n_matches)::Int
   end
   n_matches
 end
@@ -189,11 +233,7 @@ function eqsat_search!(
       n_segments_before = length(segments)
       limit = match_limit(scheduler, rule_idx)
 
-      n_rule_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, scheduler, ws, limit)
-      if is_bidirectional(rule) && n_rule_matches < limit
-        n_rule_matches +=
-          search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, scheduler, ws, limit - n_rule_matches)
-      end
+      n_rule_matches = @with_rule_type rule search_rule!(g, rule, rule_idx, scheduler, ws, limit)
 
       n_rule_matches > 0 && @debug "Rule $rule_idx: $rule produced $n_rule_matches matches"
 
@@ -344,6 +384,25 @@ function apply_rule!(
   end
 end
 
+"""
+Apply the match that starts at position `k` of `ws.matches`. Returns the
+result, and the position of the next match.
+"""
+@inline function apply_match!(
+  ws::Workspace,
+  g::EGraph,
+  rule::RewriteRule,
+  k::Int,
+  id::Id,
+  isliteral_bitvec::UInt64,
+  direction::Int,
+)::Tuple{RuleApplicationResult,Int}
+  bind_start = k + 3
+  bind_end = bind_start + length(rule.patvars) - 1
+  bindings = @view ws.matches[bind_start:bind_end]
+  (apply_rule!(ws, bindings, isliteral_bitvec, g, rule, id, direction), bind_end + 1)
+end
+
 const CHECK_GOAL_EVERY_N_MATCHES = 20
 
 function _eqsat_apply_impl!(
@@ -374,13 +433,7 @@ function _eqsat_apply_impl!(
     rule = theory[rule_idx]
     ws.constants = ws.rule_constants[rule_idx]
 
-    bind_start = k + 3
-    bind_end = bind_start + length(rule.patvars) - 1
-    bindings = @view matches[bind_start:bind_end]
-
-    res = apply_rule!(ws, bindings, isliteral_bitvec, g, rule, id, direction)
-
-    k = bind_end + 1
+    (res, k) = @with_rule_type rule apply_match!(ws, g, rule, k, id, isliteral_bitvec, direction)
 
     if res.halt_reason !== :nothing
       rep.reason = res.halt_reason

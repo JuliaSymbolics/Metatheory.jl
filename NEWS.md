@@ -13,6 +13,7 @@
 - `@rule` and `@theory` work in modules that only `import Metatheory`.
 - Extraction chooses between e-nodes of the same cost without using hash values, so its result is the same on every version of Julia.
 - `lookup_pat` is no longer exported.
+- Faster equality saturation: rules are searched and applied without dynamic dispatch, e-nodes have their own hash function, and extraction does not allocate. The `costs` passed to a cost function are only valid during the call. `Extractor` stores `costs` and `best` e-nodes in vectors indexed by e-class id.
 
 # 2.0
 - No longer dispatch against types, but instead dispatch against objects.

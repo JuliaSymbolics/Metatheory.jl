@@ -4,25 +4,29 @@ mutable struct OptBuffer{T<:Unsigned}
   mem::Memory{T}
   i::Int
   cap::Int
-  growth::Float64
 end
 
-function OptBuffer{T}(cap::Int, growth = 0.4) where {T<:Unsigned}
-  # cap=0 is valid; a 0-capacity buffer must not be pushed to.
-  mem = Memory{T}(undef, cap)
-  OptBuffer{T}(mem, 0, cap, growth)
+OptBuffer{T}(cap::Int) where {T<:Unsigned} = OptBuffer{T}(Memory{T}(undef, cap), 0, cap)
+
+"""
+Make room for at least `needed` elements. The capacity at least doubles, so
+that growing a buffer one element at a time copies every element a constant
+number of times.
+"""
+@noinline function grow!(b::OptBuffer{T}, needed::Int) where {T}
+  new_cap = max(2 * b.cap, needed, 16)
+  new_mem = Memory{T}(undef, new_cap)
+  unsafe_copyto!(new_mem, 1, b.mem, 1, min(b.i, b.cap))
+  b.mem = new_mem
+  b.cap = new_cap
+  b
 end
 
 Base.@inline function Base.push!(b::OptBuffer{T}, el::T) where {T}
-  b.i += 1
-  if b.i > b.cap
-    new_cap = b.cap + ceil(Int, b.cap * b.growth) + 1
-    new_mem = Memory{T}(undef, new_cap)
-    unsafe_copyto!(new_mem, 1, b.mem, 1, b.cap)
-    b.mem = new_mem
-    b.cap = new_cap
-  end
-  @inbounds b.mem[b.i] = el
+  i = b.i + 1
+  i > b.cap && grow!(b, i)
+  b.i = i
+  @inbounds b.mem[i] = el
   b
 end
 
@@ -41,13 +45,7 @@ Avoids per-element push overhead for segment child copies.
   count = to - from + 1
   count <= 0 && return b
   new_i = b.i + count
-  while new_i > b.cap
-    new_cap = b.cap + ceil(Int, b.cap * b.growth) + 1
-    new_mem = Memory{T}(undef, new_cap)
-    unsafe_copyto!(new_mem, 1, b.mem, 1, b.i)
-    b.mem = new_mem
-    b.cap = new_cap
-  end
+  new_i > b.cap && grow!(b, new_i)
   unsafe_copyto!(b.mem, b.i + 1, src, from, count)
   b.i = new_i
   b
