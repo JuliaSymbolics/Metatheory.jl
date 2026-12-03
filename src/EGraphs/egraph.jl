@@ -192,7 +192,7 @@ end
 
 """
 Key of the table of constants of an e-graph. Two constants are the same when
-[`Metatheory.same_constant`](@ref) says so: same type and `isequal`.
+`Metatheory.same_constant` says so: same type and `isequal`.
 """
 struct ConstantKey
   value::Any

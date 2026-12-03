@@ -60,7 +60,7 @@ and `iscall(e)::Boolean` from TermInterface. For instance, for `Expr`, we have
 
 The "signature" of an expression packs the id of its (quoted) operation
 together with the number of arguments (the arity), see [`v_make_signature`](@ref)
-and [`addexpr!`](@ref) in `src/EGraphs/egraph.jl`. Signatures are used in the
+and `addexpr!` in `src/EGraphs/egraph.jl`. Signatures are used in the
 `classes_by_op` dictionary in a e-graph, so that when you are matching for
 `(a + b)` you can iterate over all of the e-classes that have some e-node with
 `(+, 2)` as its signature.

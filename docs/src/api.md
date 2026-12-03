@@ -1,6 +1,5 @@
 # API Documentation
 
-```
 ## Syntax
 
 ```@autodocs

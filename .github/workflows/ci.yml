@@ -14,15 +14,21 @@ jobs:
       matrix:
         version:
           - "1.11" # Replace this with the minimum Julia version that your package supports. E.g. if your package requires Julia 1.5 or higher, change this to '1.5'.
+          - "1.12"
+          - "1.13"
+          - "~1.14.0-0" # the pre-releases of 1.14, then 1.14
           - "1" # Leave this line unchanged. '1' will automatically expand to the latest stable 1.x release of Julia.
           - "nightly"
         os:
           - ubuntu-latest
         arch:
           - x64
+    env:
+      # Some tests use the same theory from many tasks
+      JULIA_NUM_THREADS: 4
     steps:
       - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v1
+      - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
@@ -43,3 +49,15 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           file: lcov.info
+  qa:
+    name: Quality assurance - Aqua, JET, AllocCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1"
+      - name: Instantiate the QA environment
+        run: julia --color=yes --project=test/qa -e 'using Pkg; Pkg.instantiate()'
+      - name: Run the QA checks
+        run: julia --color=yes --project=test/qa test/qa/runtests.jl
