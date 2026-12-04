@@ -29,8 +29,9 @@ jobs:
           # Lightweight build step, as sometimes the runner runs out of memory.
           # The project of egg-benchmark has no compat bounds: without one, the
           # resolver picks AirspeedVelocity 0.0.1, which does not build on Julia 1.11+.
+          # Unlike `instantiate`, `compat` does not install the General registry.
           julia --project=./egg-benchmark/scripts \
-            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.compat("AirspeedVelocity", "0.6"); Pkg.instantiate()'
+            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.Registry.add(); Pkg.compat("AirspeedVelocity", "0.6"); Pkg.instantiate()'
 
       - name: Add ~/.julia/bin to PATH
         run: |
