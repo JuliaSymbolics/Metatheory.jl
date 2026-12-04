@@ -26,9 +26,11 @@ jobs:
         env:
           JULIA_NUM_THREADS: 2
         run: |
-          # Lightweight build step, as sometimes the runner runs out of memory:
+          # Lightweight build step, as sometimes the runner runs out of memory.
+          # The project of egg-benchmark has no compat bounds: without one, the
+          # resolver picks AirspeedVelocity 0.0.1, which does not build on Julia 1.11+.
           julia --project=./egg-benchmark/scripts \
-            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.instantiate()'
+            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.compat("AirspeedVelocity", "0.6"); Pkg.instantiate()'
 
       - name: Add ~/.julia/bin to PATH
         run: |
@@ -75,13 +77,12 @@ jobs:
           echo '' >> body.md
           echo '' >> body.md
           cat table.md >> body.md
-          echo '' >> body.md
-          echo '' >> body.md
-          echo '### Benchmark Plots' >> body.md
-          echo 'A plot of the benchmark results have been uploaded as an artifact to the workflow run for this PR.' >> body.md
-          echo 'Go to "Actions"->"Benchmark a pull request"->[the most recent run]->"Artifacts" (at the bottom).' >> body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
 
+      # The token of a pull request from a fork cannot comment: the results are
+      # in the summary of the run.
       - name: Find Comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: peter-evans/find-comment@v3
         id: fcbenchmark
         with:
@@ -90,6 +91,7 @@ jobs:
           body-includes: Benchmark Results
 
       - name: Comment on PR
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: peter-evans/create-or-update-comment@v4
         with:
           comment-id: ${{ steps.fcbenchmark.outputs.comment-id }}
