@@ -116,6 +116,9 @@ end
 
   # A type and a function are rejected
   @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
+  # Two types with no value in common are rejected: the rule could never match
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule h(~x::Int, ~x::String) --> 0))
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) == g(~x::String)))
 end
 
 _two_items(v::AbstractVector) = length(v) == 2

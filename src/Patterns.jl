@@ -249,7 +249,10 @@ predicate_functions(p::Function) = (p,)
 function both_predicates(name::Symbol, a::Function, b::Function)
   a === b && return a
   if a isa TypePredicate && b isa TypePredicate
-    return Base.Fix2(isa, typeintersect(a.x, b.x))
+    type = typeintersect(a.x, b.x)
+    type === Union{} && throw(ArgumentError("pattern variable `$name` has the types `$(a.x)` and `$(b.x)`, \
+                                             which have no value in common: the rule could never match."))
+    return Base.Fix2(isa, type)
   end
   if a isa TypePredicate || b isa TypePredicate
     throw(ArgumentError("pattern variable `$name` has a type, `$(predicate_name(a isa TypePredicate ? a : b))`, \

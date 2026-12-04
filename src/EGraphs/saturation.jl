@@ -48,13 +48,35 @@ end
 Find the ids, in `g`, of the constants of every rule of `theory`, adding to `g`
 the constants that it does not have yet. E-graphs number their constants
 independently, so this is done once for every saturation of an e-graph.
+
+Every rule is checked first ([`check_egraph_pattern`](@ref)): a rule that
+e-graphs can not use is rejected before the e-graph changes.
 """
 function bind_theory!(ws::Workspace, g::EGraph, theory::AbstractVector{<:RewriteRule})
+  for rule in theory
+    check_egraph_pattern(rule, rule.left)
+    check_egraph_pattern(rule, rule.right)
+  end
   empty!(ws.rule_constants)
   for rule in theory
     push!(ws.rule_constants, Id[add_constant!(g, c) for c in rule.constants])
   end
   ws
+end
+
+"""
+    check_egraph_pattern(rule::RewriteRule, p::Pat)
+
+Throw an `ArgumentError` if `p`, a pattern of `rule`, has a term whose
+operation is a pattern variable, as in `(~f)(~x)`: such a rule only works in
+classical rewriting.
+"""
+function check_egraph_pattern(rule::RewriteRule, p::Pat)
+  p.type === PAT_EXPR || return
+  p.head isa Pat && throw(ArgumentError("rule `$rule`: $(variable_operation_message(p))"))
+  for child in p.children
+    check_egraph_pattern(rule, child)
+  end
 end
 
 """

@@ -41,6 +41,14 @@ end
 pattern_flags(p::Pat)::Id = Id(VECEXPR_FLAG_ISTREE) | (p.iscall ? Id(VECEXPR_FLAG_ISCALL) : Id(0))
 
 """
+The error message for `p`, a term of a pattern whose operation is a pattern
+variable, as in `(~f)(~x)`. E-graphs keep the operation of a term as a
+constant: they can neither match nor build such a term. Classical rewriting can.
+"""
+variable_operation_message(p::Pat)::String =
+  "the operation of `$p` is a pattern variable: e-graphs can neither match nor build such a term, only classical rewriting can"
+
+"""
 The local variable of the e-matcher that holds the id, in the e-graph being
 searched, of the constant at position `slot` in the constants of the rule.
 """
@@ -254,10 +262,8 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
   end
 
   if p.head isa Pat
-    push!(
-      state.program,
-      :(throw(ArgumentError($("A pattern variable can not be the operation of a term in an e-graph pattern: $p"))); return 0),
-    )
+    # Unreachable from `saturate!` and `EGraphs.ematch`, which reject the rule first
+    push!(state.program, :(throw(ArgumentError($(variable_operation_message(p)))); return 0))
     return
   end
 

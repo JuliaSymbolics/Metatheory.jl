@@ -173,3 +173,9 @@ end
   # a, b, c, f(c), p1(c), p2(c), p3(c)
   @test sum(length(eclass.nodes) for eclass in values(g.classes)) == 7
 end
+
+@testset "An e-node has at most VECEXPR_MAX_ARITY children" begin
+  term = Expr(:call, :f)
+  append!(term.args, fill(:a, VECEXPR_MAX_ARITY + 1))
+  @test_throws ErrorException addexpr!(EGraph(), term)
+end

@@ -5,6 +5,7 @@ export Id,
   VECEXPR_FLAG_ISTREE,
   VECEXPR_FLAG_ISCALL,
   VECEXPR_META_LENGTH,
+  VECEXPR_MAX_ARITY,
   v_new,
   v_flags,
   v_unset_flags!,
@@ -186,13 +187,19 @@ end
 
 const VECEXPR_ARITY_BITS = 20
 
+"The largest number of children of an e-node: the signature keeps the arity in its low `VECEXPR_ARITY_BITS` bits."
+const VECEXPR_MAX_ARITY = (1 << VECEXPR_ARITY_BITS) - 1
+
 """
     v_make_signature(op::Id, arity::Int)
 
 The signature of an e-node with `arity` children, whose quoted operation is the
-constant with id `op` in the e-graph.
+constant with id `op` in the e-graph. Throws if `arity` is above [`VECEXPR_MAX_ARITY`](@ref).
 """
-@inline v_make_signature(op::Id, arity::Int)::Id = (op << VECEXPR_ARITY_BITS) | (arity % Id)
+@inline function v_make_signature(op::Id, arity::Int)::Id
+  arity <= VECEXPR_MAX_ARITY || error("an e-node cannot have more than $VECEXPR_MAX_ARITY children")
+  (op << VECEXPR_ARITY_BITS) | (arity % Id)
+end
 
 "The id of the quoted operation in a signature made by [`v_make_signature`](@ref)."
 @inline v_signature_op(sig::Id)::Id = sig >> VECEXPR_ARITY_BITS
