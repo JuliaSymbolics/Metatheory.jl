@@ -527,11 +527,15 @@ function eqsat_step!(
   # Rules are searched in a rebuilt e-graph: e-matchers rely on its invariants
   g.clean || rebuild!(g)
 
+  # Whoever changes the e-graph in this iteration (rule applications, dynamic
+  # rules that add e-nodes or merge e-classes themselves, analyses), adding an
+  # e-node creates an id and merging two e-classes removes an e-class.
   n_ids = length(g.uf)
+  n_classes = length(g.classes)
 
   @timeit report.to "Search" eqsat_search!(g, theory, scheduler, report, ws)
 
-  n_unions = @timeit report.to "Apply" eqsat_apply!(g, theory, report, params, ws)
+  @timeit report.to "Apply" eqsat_apply!(g, theory, report, params, ws)
 
   @timeit report.to "Rebuild" rebuild!(
     g;
@@ -541,7 +545,7 @@ function eqsat_step!(
 
   # The e-graph is saturated when an iteration neither adds an e-node nor merges
   # two e-classes, unless that is because the scheduler is holding rules back.
-  changed = n_unions > 0 || length(g.uf) != n_ids
+  changed = length(g.uf) != n_ids || length(g.classes) != n_classes
   if report.reason === nothing && !changed && cansaturate(scheduler)
     report.reason = :saturated
   end

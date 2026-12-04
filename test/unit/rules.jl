@@ -3,6 +3,7 @@ using Test
 
 _iseven(x) = x isa Integer && iseven(x)
 _isodd(x) = x isa Integer && isodd(x)
+_positive(x) = x isa Real && x > 0
 
 # A predicate that uses, while it is being checked, the rule it belongs to
 const REENTRANT_RULE = Ref{Any}()
@@ -107,8 +108,14 @@ end
   @test r(:(2 + 2)) == :(2 * 2)
   @test isnothing(r(:(1.5 + 1.5)))
 
-  # Two different functions on the same variable are rejected
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::_isodd --> 0))
+  # Two functions: the variable must satisfy both
+  r = @rule ~x::_iseven + ~x::_positive --> 2 * ~x
+  @test r(:(2 + 2)) == :(2 * 2)
+  @test isnothing(r(:(-2 + -2)))
+  @test isnothing(r(:(3 + 3)))
+
+  # A type and a function are rejected
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
 end
 
 @testset "Predicates of segment variables" begin

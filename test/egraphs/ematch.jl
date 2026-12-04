@@ -368,6 +368,39 @@ always_true(::EGraph, ::EClass) = true
   end
 end
 
+has_literal(g::EGraph, ec::EClass, test) = any(n -> !v_isexpr(n) && test(get_constant(g, v_head(n))), ec.nodes)
+has_number(g::EGraph, ec::EClass) = has_literal(g, ec, x -> x isa Number)
+has_one(g::EGraph, ec::EClass) = has_literal(g, ec, isone)
+
+@testset "The predicates of an equality hold in both directions" begin
+  rewrites(t, from, to) = (eg = EGraph(from); saturate!(eg, t); in_same_class(eg, eg.root, addexpr!(eg, to)))
+
+  # A predicate written on one side also holds when the other side is matched
+  t = @theory x begin
+    u(x::has_one) == w(x)
+  end
+  @test rewrites(t, :(u(1)), :(w(1)))
+  @test rewrites(t, :(w(1)), :(u(1)))
+  @test !rewrites(t, :(w(2)), :(u(2)))
+
+  # Predicates written on the two sides must both hold
+  t = @theory x begin
+    u(x::has_number) == w(x::has_one)
+  end
+  @test rewrites(t, :(u(1)), :(w(1)))
+  @test rewrites(t, :(w(1)), :(u(1)))
+  @test !rewrites(t, :(u(2)), :(w(2)))
+  @test !rewrites(t, :(w(a)), :(u(a)))
+
+  # Anti-rules combine them too
+  t = @theory x begin
+    u(x::has_number) != w(x::has_one)
+  end
+  eg = EGraph(:(u(1)))
+  union!(eg, eg.root, addexpr!(eg, :(w(1))))
+  @test saturate!(eg, t).reason === :contradiction
+end
+
 @testset "Dynamic rules get e-classes for variables with a predicate function" begin
   kinds = Set{Type}()
   t = @theory a b begin

@@ -18,6 +18,19 @@ nnodes(g::EGraph) = sum(length(c.nodes) for c in values(g.classes))
   @test in_same_class(g, k, addexpr!(g, :(done(x))))
 end
 
+@testset "Saturation is not reported after a dynamic rule merged e-classes itself" begin
+  # The dynamic rule merges a and b and returns nothing: only then f(a, b) is f(x, x)
+  t = @theory x begin
+    :trigger => (union!(_egraph, addexpr!(_egraph, :a), addexpr!(_egraph, :b)); nothing)
+    f(x, x) --> :done
+  end
+  g = EGraph(:(f(a, b)))
+  addexpr!(g, :trigger)
+  report = saturate!(g, t)
+  @test report.reason === :saturated
+  @test in_same_class(g, g.root, addexpr!(g, :done))
+end
+
 @testset "Anti-rules do not change the e-graph" begin
   t = @theory a begin
     !a != a
@@ -81,6 +94,9 @@ end
   setiter!(s, 1)
   @test cansearch(s, 1, g.root)
   inform!(s, 1, g.root, 1) # the e-class has 2 e-nodes, more than the limit
+  @test cansearch(s, 2, g.root) # the other rules of the iteration search it too
+  Schedulers.rebuild!(s) # the iteration is over
+  setiter!(s, 2)
   @test !cansearch(s, 1, g.root)
   setiter!(s, 4)
   @test cansearch(s, 1, g.root)
@@ -94,6 +110,21 @@ end
     SaturationParams(timeout = 6, scheduler = FreezingScheduler, schedulerparams = (default_eclass_size_limit = 2,)),
   )
   @test nnodes(frozen) < nnodes(simple)
+end
+
+@testset "FreezingScheduler lets every rule search an e-class before freezing it" begin
+  # The first rule has no match, the second one has one: whatever their order,
+  # both search the e-class of 21 e-nodes before it is frozen.
+  t = @theory a b begin
+    f(a, a) --> same(a)
+    f(a, b) --> other(a, b)
+  end
+  g = EGraph(:(f(x, y)))
+  foreach(i -> union!(g, g.root, addexpr!(g, i)), 1:20)
+  rebuild!(g)
+  report = saturate!(g, t, SaturationParams(scheduler = FreezingScheduler, timeout = 8))
+  @test in_same_class(g, g.root, addexpr!(g, :(other(x, y))))
+  @test report.reason === :saturated
 end
 
 @testset "A theory can be used by many tasks at the same time" begin

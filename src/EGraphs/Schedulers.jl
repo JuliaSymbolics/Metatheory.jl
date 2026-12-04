@@ -203,12 +203,18 @@ mutable struct FreezingSchedulerStat
   banned_until::Int
   size_limit::Int
   ban_length::Int
+  "The last iteration in which a rule searched the e-class"
+  searched_iter::Int
 end
 
 """
 A Rewrite Scheduler that bans e-classes instead of rules: an e-class that
 grows beyond a size limit is not searched for a number of iterations. Every
 time an e-class is banned, its size limit and the length of its next ban grow.
+
+The size of the e-classes that were searched is checked at the end of each
+iteration: every rule searches an e-class in the iteration in which it grows
+too much, whatever the order of the rules.
 """
 Base.@kwdef mutable struct FreezingScheduler <: AbstractScheduler
   data::Dict{Id,FreezingSchedulerStat} = Dict{Id,FreezingSchedulerStat}()
@@ -230,22 +236,29 @@ function Base.getindex(s::FreezingScheduler, id::Id)
   nid = find(s.g, id)
   haskey(s.data, nid) && return s.data[nid]
 
-  s.data[id] = FreezingSchedulerStat(0, 0, s.default_eclass_size_limit, s.default_eclass_ban_length)
+  s.data[id] = FreezingSchedulerStat(0, 0, s.default_eclass_size_limit, s.default_eclass_ban_length, 0)
 end
 
-# can saturate if there's no banned e-class
-cansaturate(s::FreezingScheduler)::Bool = all(stat -> stat.banned_until < s.curr_iter, values(s.data))
+"""
+With no banned e-class the e-graph is saturated. Otherwise it is not: the bans
+are shortened so that the next iteration can search the e-class whose ban
+finishes first, as [`BackoffScheduler`](@ref) does for rules.
+"""
+function cansaturate(s::FreezingScheduler)::Bool
+  next_unban = typemax(Int)
+  for stats in values(s.data)
+    stats.banned_until >= s.curr_iter && (next_unban = min(next_unban, stats.banned_until))
+  end
+  next_unban == typemax(Int) && return true
+  shorten_by = next_unban - s.curr_iter
+  for stats in values(s.data)
+    stats.banned_until >= s.curr_iter && (stats.banned_until -= shorten_by)
+  end
+  false
+end
 
 function inform!(s::FreezingScheduler, rule_idx::Int, eclass_id::Id, n_matches::Int)
-  stats = s[eclass_id]
-  threshold = stats.size_limit + s.default_eclass_size_increment * stats.times_banned
-  len = length(s.g[eclass_id])
-
-  if len > threshold
-    ban_length = stats.ban_length + s.default_eclass_ban_increment * stats.times_banned
-    stats.times_banned += 1
-    stats.banned_until = s.curr_iter + ban_length
-  end
+  s[eclass_id].searched_iter = s.curr_iter
   nothing
 end
 
@@ -259,6 +272,17 @@ function rebuild!(s::FreezingScheduler)
     new_data[find(s.g, id)] = stats
   end
   s.data = new_data
+
+  # Ban the e-classes searched in this iteration that are too large now
+  for (id, stats) in s.data
+    stats.searched_iter == s.curr_iter || continue
+    threshold = stats.size_limit + s.default_eclass_size_increment * stats.times_banned
+    if length(s.g[id]) > threshold
+      ban_length = stats.ban_length + s.default_eclass_ban_increment * stats.times_banned
+      stats.times_banned += 1
+      stats.banned_until = s.curr_iter + ban_length
+    end
+  end
   true
 end
 

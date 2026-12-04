@@ -26,7 +26,10 @@ mulplus_t = @theory a b c begin
 end
 
 # Dividing by zero makes a theory unsound: `0 * (y / 0)` would be both `0` and `y`.
-# The rules that divide only apply to terms that are not known to be zero.
+# These guards only reject the e-classes that have a literal zero: a symbol, or
+# `x + y`, passes them although its value can be zero, so the theory is still
+# not sound. TODO: use a sign analysis instead, see
+# https://github.com/JuliaSymbolics/Metatheory.jl/issues/318
 is_number(g::EGraph, n::VecExpr, test) = !v_isexpr(n) && (c = get_constant(g, v_head(n)); c isa Number && test(c))
 is_not_zero(g::EGraph, ec::EClass) = !any(n -> is_number(g, n, iszero), ec.nodes)
 is_positive(g::EGraph, ec::EClass) = any(n -> is_number(g, n, >(0)), ec.nodes)

@@ -182,9 +182,13 @@ end
 
 A pattern variable that occurs several times is bound once and then compared
 for equality, so every occurrence must carry the same predicate. Give all
-occurrences of a variable, in all of `patterns`, the predicate written on any
-of them. Two type predicates are combined by intersecting the types; other
-combinations of different predicates are rejected.
+occurrences of a variable, in all of `patterns`, the predicates written on any
+of them: they must all hold. Two type predicates are combined by intersecting
+the types, two predicate functions by [`AllPredicates`](@ref). A type and a
+function on the same variable are rejected.
+
+The patterns of an equality (`==`) or of an anti-rule (`!=`) are unified
+together: the predicates of the rule hold whichever side is matched.
 """
 function unify_predicates!(patterns::Pat...)
   predicates = Dict{Symbol,Function}()
@@ -222,16 +226,46 @@ end
 
 const TypePredicate = Base.Fix2{typeof(isa),<:Type}
 
+"""
+    AllPredicates(predicates::Tuple)
+
+The predicate of a pattern variable that was given several predicate
+functions: it holds when all of them hold. It is called as each of them is:
+with the matched term in classical rewriting, with the e-graph and the
+e-class in e-graphs.
+"""
+struct AllPredicates{P<:Tuple} <: Function
+  predicates::P
+end
+
+(p::AllPredicates)(args...) = all_hold(p.predicates, args...)
+
+all_hold(::Tuple{}, args...) = true
+all_hold(predicates::Tuple, args...) = first(predicates)(args...) && all_hold(Base.tail(predicates), args...)
+
+predicate_functions(p::AllPredicates) = p.predicates
+predicate_functions(p::Function) = (p,)
+
 function both_predicates(name::Symbol, a::Function, b::Function)
   a === b && return a
   if a isa TypePredicate && b isa TypePredicate
     return Base.Fix2(isa, typeintersect(a.x, b.x))
   end
-  throw(ArgumentError("pattern variable `$name` has two different predicates, `$(predicate_name(a))` and `$(predicate_name(b))`. \
-                       Write the predicate on one occurrence of the variable."))
+  if a isa TypePredicate || b isa TypePredicate
+    throw(ArgumentError("pattern variable `$name` has a type, `$(predicate_name(a isa TypePredicate ? a : b))`, \
+                         and a predicate function, `$(predicate_name(a isa TypePredicate ? b : a))`. \
+                         In e-graphs a variable with a type is bound to a literal of the type, \
+                         and one with a function to an e-class: use one of them."))
+  end
+  functions = Any[predicate_functions(a)...]
+  for f in predicate_functions(b)
+    any(g -> g === f, functions) || push!(functions, f)
+  end
+  AllPredicates(Tuple(functions))
 end
 
 predicate_name(p::Function) = p isa TypePredicate ? p.x : p
+predicate_name(p::AllPredicates) = foldr((a, b) -> Expr(:&&, a, b), map(predicate_name, p.predicates))
 
 function _wrap_predicate(p::Pat)
   p.predicate === alwaystrue && return p.name
