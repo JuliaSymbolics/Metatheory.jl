@@ -175,3 +175,24 @@ end
     @test in_same_class(eg, eg.root, addexpr!(eg, rewritten))
   end
 end
+
+reject_segment(::EGraph, ::AbstractVector{<:EClass}) = false
+two_classes(::EGraph, classes::AbstractVector{<:EClass}) = length(classes) == 2
+
+@testset "Segment: predicates of segment variables" begin
+  rewritten(rule, ex, result) = (g = EGraph(ex); saturate!(g, [rule]); in_same_class(g, g.root, addexpr!(g, result)))
+
+  # A function gets the e-graph and the vector of the e-classes of the segment
+  never = @rule f(~~xs::reject_segment) --> g(~~xs)
+  @test !rewritten(never, :(f(a, b)), :(g(a, b)))
+  @test !rewritten(never, :(f()), :(g()))
+  two = @rule f(~~xs::two_classes) --> g(~~xs)
+  @test rewritten(two, :(f(a, b)), :(g(a, b)))
+  @test !rewritten(two, :(f(a, b, c)), :(g(a, b, c)))
+
+  # A type: every e-class of the segment has a literal of the type
+  ints = @rule f(~~xs::Int) --> h(~~xs)
+  @test rewritten(ints, :(f(1, 2)), :(h(1, 2)))
+  @test !rewritten(ints, :(f(1, a)), :(h(1, a)))
+  @test !rewritten(ints, :(f(a, b)), :(h(a, b)))
+end

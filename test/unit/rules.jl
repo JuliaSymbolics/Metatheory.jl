@@ -118,10 +118,20 @@ end
   @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
 end
 
+_two_items(v::AbstractVector) = length(v) == 2
+
 @testset "Predicates of segment variables" begin
-  r = @rule f(~~xs::_iseven) --> g(~~xs)
-  @test r(:(f(2, 4))) == :(g(2, 4))
-  @test isnothing(r(:(f(2, 3))))
+  # A function gets the vector of the arguments bound to the segment
+  r = @rule f(~~xs::_two_items) --> g(~~xs)
+  @test r(:(f(a, b))) == :(g(a, b))
+  @test isnothing(r(:(f())))
+  @test isnothing(r(:(f(a))))
+  @test isnothing(r(:(f(a, b, c))))
+  # A type is checked on each argument
+  r = @rule f(~~xs::Int) --> g(~~xs)
+  @test r(:(f(2, 3))) == :(g(2, 3))
+  @test r(:(f())) == :(g())
+  @test isnothing(r(:(f(2, a))))
 end
 
 @testset "Unbound pattern variables on the right-hand side" begin

@@ -484,6 +484,9 @@ function bind_segment_expr(
         # Assign fixed prefix children
         $(prefix_assigns...)
 
+        # The children bound to the segment variable must satisfy its predicate
+        $(check_segment_expr(p.children[n_prefix + 1].predicate, seg_start_data_idx, n_suffix))
+
         # Remember where the segment is, then write [seg_len, child_ids...] to the segment buffer.
         # Uses push_many! for a single unsafe_copyto! instead of per-element pushes.
         $(seg_offset_sym) = UInt64(length(seg_buf))
@@ -505,6 +508,24 @@ function bind_segment_expr(
     $enode_idx = 1
     $(seg_offset_sym) = typemax(UInt64)
     @goto backtrack
+  end
+end
+
+"""
+The check of the predicate of a segment variable bound to the children of the
+e-node `n` from position `start` to the `n_suffix`-th last. A type is checked
+on each child: its e-class must have a literal of the type, as for a pattern
+variable. A function is called once, with the e-graph and the vector of the
+e-classes of the children, which is what a dynamic rule receives for a segment
+variable.
+"""
+function check_segment_expr(predicate, start::Int, n_suffix::Int)
+  predicate === alwaystrue && return nothing
+  children = :($start:(length(n) - $n_suffix))
+  if predicate isa Base.Fix2{typeof(isa)}
+    :(Metatheory.EGraphs.all_have_literal($predicate, g, n, $children) || @goto backtrack)
+  else
+    :($(predicate)(g, Metatheory.EGraphs.segment_classes(g, n, $children)) || @goto backtrack)
   end
 end
 

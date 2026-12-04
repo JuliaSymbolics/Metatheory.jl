@@ -679,6 +679,32 @@ all the ids found in the e-nodes of a rebuilt e-graph.
 """
 @inline canonical_class(g::EGraph, id::Id) = g.classes[IdKey(id)]
 
+"""
+    all_have_literal(test, g::EGraph, n::VecExpr, children)::Bool
+
+Does every e-class `n[i]`, for `i` in `children`, have a literal whose value
+passes `test`? The e-graph must be rebuilt: the literals are the first e-nodes
+of an e-class.
+"""
+function all_have_literal(test::F, g::EGraph, n::VecExpr, children::UnitRange{Int})::Bool where {F}
+  for i in children
+    found = false
+    for node in canonical_class(g, n[i]).nodes
+      iszero(v_signature(node)) || break
+      if !v_isexpr(node) && test(get_constant(g, v_head(node)))
+        found = true
+        break
+      end
+    end
+    found || return false
+  end
+  true
+end
+
+"The e-classes `n[i]`, for `i` in `children`, as a dynamic rule receives the binding of a segment variable."
+segment_classes(g::EGraph{E,A}, n::VecExpr, children::UnitRange{Int}) where {E,A} =
+  EClass{A}[canonical_class(g, n[i]) for i in children]
+
 "Add `id` to the sorted vector `ids`, unless it is there."
 function insert_sorted!(ids::Vector{Id}, id::Id)
   if isempty(ids) || last(ids) < id

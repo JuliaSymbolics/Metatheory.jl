@@ -365,15 +365,7 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
 
       $n_dropped_sym += 1
 
-      $(
-        if patvar.predicate != alwaystrue
-          quote
-            for _i in ($(Symbol(varname(patvar.name), :_start))):($(Symbol(varname(patvar.name), :_end)))
-              $(patvar.predicate)(($tsym_args)[_i]) || @goto backtrack
-            end
-          end
-        end
-      )
+      $(segment_predicate_expr(patvar, tsym_args))
 
       pc += 0x0001
       @goto compute
@@ -385,7 +377,26 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
   end
 end
 
-
+"""
+The check of the predicate of a segment variable, once it is bound to the
+arguments `start:end` of the term. A type is checked on each argument, a
+function is called once with the vector of the arguments, as in SymbolicUtils.
+"""
+function segment_predicate_expr(patvar::Pat, tsym_args::Symbol)
+  predicate = patvar.predicate
+  predicate === alwaystrue && return nothing
+  start_sym = Symbol(varname(patvar.name), :_start)
+  end_sym = Symbol(varname(patvar.name), :_end)
+  if predicate isa Base.Fix2{typeof(isa)}
+    quote
+      for _i in ($start_sym):($end_sym)
+        $(predicate)(($tsym_args)[_i]) || @goto backtrack
+      end
+    end
+  else
+    :($(predicate)(view($tsym_args, ($start_sym):($end_sym))) || @goto backtrack)
+  end
+end
 
 function match_eq_expr(pat::Pat, state::MatchCompilerState, to_compare, coordinate, segments_so_far)
   pat.type === PAT_SEGMENT && return match_eq_expr_segment(pat, state, to_compare, coordinate, segments_so_far)
