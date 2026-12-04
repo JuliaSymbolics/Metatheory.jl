@@ -2,6 +2,20 @@ using Metatheory
 using Test
 
 _iseven(x) = x isa Integer && iseven(x)
+_isodd(x) = x isa Integer && isodd(x)
+_positive(x) = x isa Real && x > 0
+
+# A predicate that uses, while it is being checked, the rule it belongs to
+const REENTRANT_RULE = Ref{Any}()
+_reenters(x) = (x == 1 && REENTRANT_RULE[](:(f(2, 3, 4))); true)
+
+module OnlyImportsMetatheory
+import Metatheory
+const theory = Metatheory.@theory a b begin
+  a + b == b + a
+end
+const rule = Metatheory.@rule f(~a) --> g(~a)
+end
 
 @testset "Fully Qualified Function names" begin
   r = @rule Main.identity(~a) --> ~a
@@ -80,3 +94,80 @@ end
   @test isnothing(t4[1](:(1.5 + a)))  # 1.5 is Number but not Integer
 end
 
+
+@testset "Predicates of repeated pattern variables" begin
+  # https://github.com/JuliaSymbolics/Metatheory.jl/issues/246
+  # The predicate holds for the variable, whichever occurrence it is written on
+  for r in ((@rule ~x::Int + ~x --> 2 * ~x), (@rule ~x + ~x::Int --> 2 * ~x))
+    @test r(:(1 + 1)) == :(2 * 1)
+    @test isnothing(r(:(a + a)))
+  end
+
+  # Two types: the variable must be of both
+  r = @rule ~x::Number + ~x::Integer --> 2 * ~x
+  @test r(:(2 + 2)) == :(2 * 2)
+  @test isnothing(r(:(1.5 + 1.5)))
+
+  # Two functions: the variable must satisfy both
+  r = @rule ~x::_iseven + ~x::_positive --> 2 * ~x
+  @test r(:(2 + 2)) == :(2 * 2)
+  @test isnothing(r(:(-2 + -2)))
+  @test isnothing(r(:(3 + 3)))
+
+  # A type and a function are rejected
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
+  # Two types with no value in common are rejected: the rule could never match
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule h(~x::Int, ~x::String) --> 0))
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) == g(~x::String)))
+end
+
+_two_items(v::AbstractVector) = length(v) == 2
+
+@testset "Predicates of segment variables" begin
+  # A function gets the vector of the arguments bound to the segment
+  r = @rule f(~~xs::_two_items) --> g(~~xs)
+  @test r(:(f(a, b))) == :(g(a, b))
+  @test isnothing(r(:(f())))
+  @test isnothing(r(:(f(a))))
+  @test isnothing(r(:(f(a, b, c))))
+  # A type is checked on each argument
+  r = @rule f(~~xs::Int) --> g(~~xs)
+  @test r(:(f(2, 3))) == :(g(2, 3))
+  @test r(:(f())) == :(g())
+  @test isnothing(r(:(f(2, a))))
+end
+
+@testset "Unbound pattern variables on the right-hand side" begin
+  # https://github.com/JuliaSymbolics/Metatheory.jl/issues/266
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule a 0 --> a - a))
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x) --> g(~y)))
+  # The symbol `a`, not a pattern variable
+  g = EGraph{Expr}(0)
+  saturate!(g, [@rule 0 --> :a - :a])
+  @test in_same_class(g, g.root, addexpr!(g, :(a - a)))
+end
+
+@testset "Rules defined in a module that only imports Metatheory" begin
+  @test OnlyImportsMetatheory.rule(:(f(1))) == :(g(1))
+  g = EGraph(:(x + y))
+  saturate!(g, OnlyImportsMetatheory.theory)
+  @test in_same_class(g, g.root, addexpr!(g, :(y + x)))
+end
+
+@testset "A rule can be used by many tasks at the same time" begin
+  # The segment variables make the matcher backtrack
+  r = @rule f(~~a, ~x, ~~b, ~x, ~~c) --> g(~x)
+  terms = map(1:2000) do i
+    before = [Symbol(:v, j) for j in 1:(6 + i % 5)]
+    between = [Symbol(:w, j) for j in 1:(3 + i % 7)]
+    Expr(:call, :f, before..., Symbol(:d, i), between..., Symbol(:d, i), :z)
+  end
+  expected = map(r, terms)
+  @test expected == [:(g($(Symbol(:d, i)))) for i in eachindex(terms)]
+  @test fetch.([Threads.@spawn r(t) for t in terms]) == expected
+end
+
+@testset "A rule can be used by its own predicates" begin
+  REENTRANT_RULE[] = @rule f(~~xs, ~y::_reenters) --> g(~y)
+  @test REENTRANT_RULE[](:(f(0, 1))) == :(g(1))
+end

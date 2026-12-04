@@ -49,7 +49,7 @@ function buffer_readable(g, theory, ematch_buffer::OptBuffer{UInt64}, limit = le
 
     bindings = @view ematch_buffer[bind_start:bind_end]
 
-    # Print literal hashes as UInt64 hashes, and e-class IDs as ints with %
+    # Print the ids of literal constants as they are, and e-class IDs as ints with %
     print(
       "Rule $rule_idx on %$id bindings: [",
       join(map(enumerate(bindings)) do (i, x)

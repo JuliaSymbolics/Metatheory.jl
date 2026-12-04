@@ -8,7 +8,9 @@ using Metatheory.Patterns
 using Metatheory.Rules
 using Metatheory.VecExprModule
 
-using Metatheory: alwaystrue, cleanast, UNDEF_ID_VEC, maybe_quote_operation, OptBuffer
+using Metatheory: alwaystrue, cleanast, UNDEF_ID_VEC, maybe_quote_operation, same_constant, pattern_flags
+using Metatheory: variable_operation_message
+using Metatheory: OptBuffer, truncate!, Workspace, scratch_node!, foreach_ground_term
 
 import Metatheory: to_expr
 
@@ -17,9 +19,10 @@ export UnionFind
 
 include("uniquequeue.jl")
 
+include("enodes.jl")
 include("egraph.jl")
-export Id,
-  EClass, find, lookup, arity, EGraph, merge!, in_same_class, addexpr!, rebuild!, has_constant, get_constant, lookup_pat
+export Id, EClass, find, lookup, arity, EGraph, merge!, in_same_class, addexpr!, rebuild!
+export has_constant, get_constant, constant_id, add_constant!
 
 include("extract.jl")
 export extract!, astsize, astsize_inv

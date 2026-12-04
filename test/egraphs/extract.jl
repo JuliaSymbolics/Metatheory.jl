@@ -22,6 +22,18 @@ end
   @test all(==(results[1]), results)
 end
 
+@testset "Extraction compares the costs that the cost function returns" begin
+  g = EGraph(:expensive)
+  union!(g, g.root, addexpr!(g, :cheap))
+  rebuild!(g)
+  # As Float64, the two costs are equal
+  @test extract!(g, (n, op, costs) -> op === :cheap ? 1 // 1 : 1 // 1 + 1 // 10^17) === :cheap
+  # Only the cost of the chosen e-node is converted to Int
+  @test extract!(g, (n, op, costs) -> op === :cheap ? 1.0 : 1.5, g.root, Int) === :cheap
+  # 1//10 is stored as a Float64 larger than 1//10
+  @test extract!(EGraph(:a), (n, op, costs) -> 1 // 10) === :a
+end
+
 @testset "Extraction 1 - Commutative Monoid" begin
   t = comm_monoid ∪ fold_mul
   g = EGraph(:(3 * 4))

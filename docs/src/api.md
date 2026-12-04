@@ -1,6 +1,5 @@
 # API Documentation
 
-```
 ## Syntax
 
 ```@autodocs
@@ -40,10 +39,6 @@ Modules = [Metatheory.EGraphs]
 ```
 
 ## VecExprs (aka e-nodes)
-
-```@docs
-Metatheory.VecExprModule.VecExpr
-```
 
 ```@autodocs
 Modules = [Metatheory.VecExprModule]

@@ -19,6 +19,8 @@ Base.@kwdef mutable struct MatchCompilerState
   are remaining in the tail of the pattern term, to avoid matching extra terms
   """
   current_term_n_remaining::Int = 0
+  "Number of instructions that can backtrack (each holds at most one entry of the stack at a time)"
+  n_backtrack_points::Int = 0
 end
 
 """
@@ -30,7 +32,11 @@ returns an `Expr` containing a function definition.
 The returned compiled pattern matching function will accept:
   - `_term_being_matched`, being the term that will be matched.
   - `_callback`, a function that will be called on successful match, that should accepts `n` arguments (the number of pattern variables of `p`).
-  - `stack`: an [`OptBuffer`](@ref) used to avoid re-allocating the instruction pointer stack.
+
+The matcher keeps its backtracking stack in a local tuple: the depth of the
+stack is known when the pattern is compiled. A matcher therefore shares no
+state between calls and can be called from many tasks at once, or again from
+inside one of its own predicates.
 """
 function match_compile(p::Pat, pvars)::Expr
   state = MatchCompilerState(; pvars_bound = fill(false, length(pvars)))
@@ -46,20 +52,17 @@ function match_compile(p::Pat, pvars)::Expr
   push!(state.program, match_yield_expr(state, pvars))
 
   quote
-    function ($(gensym("matcher")))(_term_being_matched, _callback::Function, stack::$(OptBuffer{UInt16}))
+    function ($(gensym("matcher")))(_term_being_matched, _callback::Function)
       # Assign and empty the variables for patterns
       $([:($(varname(var)) = nothing) for var in setdiff(pvars, first.(state.segments))]...)
 
       # Initialize the variables needed in the outermost scope (accessible by instruction blocks)
       $([:(local $(Symbol(k)) = $v) for (k, v) in state.variables]...)
 
-      # Backtracking stack
-      local stack_idx = 0
-
-      # Instruction 0 is used to return when  the backtracking stack is empty.
-      # We start from 1.
-      empty!(stack)
-      push!(stack, 0x0000)
+      # Backtracking stack. Entry 1 is instruction 0, which is used to
+      # return when the backtracking stack is empty. We start from 1.
+      local _stack = $(ntuple(_ -> 0x0000, 1 + state.n_backtrack_points))
+      local _stack_top = 1
       local pc = 0x0001
 
       # We goto this label when:
@@ -80,7 +83,8 @@ function match_compile(p::Pat, pvars)::Expr
       error("unreachable code!")
 
       @label backtrack
-      pc = pop!(stack)
+      pc = _stack[_stack_top]
+      _stack_top -= 1
       @goto compute
     end
   end
@@ -344,13 +348,15 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
   tsym = make_coord_symbol(coordinate[1:(end - 1)])
   tsym_args = Symbol(tsym, :_args)
   n_dropped_sym = Symbol(varname(patvar.name), :_n_dropped)
+  state.n_backtrack_points += 1
 
   quote
     start_idx = $(get_idx(coordinate, segments_so_far))
     end_idx = length($tsym_args) - $(state.current_term_n_remaining)
 
     if end_idx - $n_dropped_sym >= start_idx - 1
-      push!(stack, pc)
+      _stack_top += 1
+      _stack = Base.setindex(_stack, pc, _stack_top)
 
       # $(patvar.name) = view($tsym_args, start_idx:(end_idx - $n_dropped_sym))
       $(Symbol(varname(patvar.name), :_start)) = start_idx
@@ -359,15 +365,7 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
 
       $n_dropped_sym += 1
 
-      $(
-        if patvar.predicate != alwaystrue
-          quote
-            for _i in ($(Symbol(varname(patvar.name), :_start))):($(Symbol(varname(patvar.name), :_end)))
-              $(patvar.predicate)(($tsym_args)[_i]) || @goto backtrack
-            end
-          end
-        end
-      )
+      $(segment_predicate_expr(patvar, tsym_args))
 
       pc += 0x0001
       @goto compute
@@ -379,7 +377,26 @@ function match_var_expr(patvar::Pat, state::MatchCompilerState, to_compare, coor
   end
 end
 
-
+"""
+The check of the predicate of a segment variable, once it is bound to the
+arguments `start:end` of the term. A type is checked on each argument, a
+function is called once with the vector of the arguments, as in SymbolicUtils.
+"""
+function segment_predicate_expr(patvar::Pat, tsym_args::Symbol)
+  predicate = patvar.predicate
+  predicate === alwaystrue && return nothing
+  start_sym = Symbol(varname(patvar.name), :_start)
+  end_sym = Symbol(varname(patvar.name), :_end)
+  if predicate isa Base.Fix2{typeof(isa)}
+    quote
+      for _i in ($start_sym):($end_sym)
+        $(predicate)(($tsym_args)[_i]) || @goto backtrack
+      end
+    end
+  else
+    :($(predicate)(view($tsym_args, ($start_sym):($end_sym))) || @goto backtrack)
+  end
+end
 
 function match_eq_expr(pat::Pat, state::MatchCompilerState, to_compare, coordinate, segments_so_far)
   pat.type === PAT_SEGMENT && return match_eq_expr_segment(pat, state, to_compare, coordinate, segments_so_far)

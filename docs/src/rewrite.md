@@ -86,7 +86,9 @@ Matcher pattern may contain slot variables with attached predicates, written as 
 - A function that takes a matched expression and returns a boolean value. Such a slot will be considered a match only if `p` returns true.
 - A Julia type. Will be considered a match if and only if the value matching against `x` has a type that is a subtype of `p` (`typeof(x) <: p`)
 
-Similarly `~x::g...` is a way of attaching a predicate `g` to a segment variable. In the case of segment variables `g` gets a vector of 0 or more expressions and must return a boolean value. If the same slot or segment variable appears twice in the matcher pattern, then at most one of the occurrence should have a predicate.
+Similarly `~~x::g` (or `~x::g...`) is a way of attaching a predicate `g` to a segment variable. In the case of segment variables a function `g` gets the vector of the 0 or more expressions matched by the segment, as in SymbolicUtils, and must return a boolean value. A type is checked on each of the expressions. In e-graphs, a function `g(egraph, eclasses)` gets the vector of the e-classes matched by the segment, which is also what a dynamic rule receives for it, and a type requires every one of these e-classes to have a literal of the type.
+
+A pattern variable has the predicates written on any of its occurrences, on both sides of `==` and `!=` rules too: they must all hold, whichever occurrence they are written on and whichever side of the rule is matched. Two types on the same variable are intersected, two functions must both return `true`, and a type and a function on the same variable are an error, as are two types with no value in common.
 
 For example,
 
