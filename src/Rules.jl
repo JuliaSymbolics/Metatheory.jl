@@ -113,8 +113,8 @@ end
 
 
 """
-A theory is a collection of rewrite rules. Any `AbstractVector` of rules can be
-used where a theory is expected; `Theory` is the type built by `@theory`.
+A theory is a collection of rewrite rules. Any `AbstractVector` of rules indexed
+from 1 can be used where a theory is expected; `Theory` is the type built by `@theory`.
 """
 const Theory = Vector{RewriteRule}
 

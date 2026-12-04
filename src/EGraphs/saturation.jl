@@ -564,6 +564,8 @@ Given an [`EGraph`](@ref) and a collection of rewrite rules,
 execute the equality saturation algorithm.
 """
 function saturate!(g::EGraph, theory::AbstractVector{<:RewriteRule}, params = SaturationParams())
+  # The rules are referred to by their position in the theory.
+  Base.require_one_based_indexing(theory)
   curr_iter = 0
 
   sched = params.scheduler(g, theory; params.schedulerparams...)

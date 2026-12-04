@@ -269,7 +269,15 @@ end
 function rebuild!(s::FreezingScheduler)
   new_data = Dict{Id,FreezingSchedulerStat}()
   for (id, stats) in s.data
-    new_data[find(s.g, id)] = stats
+    root = find(s.g, id)
+    merged = get(new_data, root, nothing)
+    if merged !== nothing
+      # Merged e-classes: keep the latest search and the longest ban.
+      stats.searched_iter = max(stats.searched_iter, merged.searched_iter)
+      stats.banned_until = max(stats.banned_until, merged.banned_until)
+      stats.times_banned = max(stats.times_banned, merged.times_banned)
+    end
+    new_data[root] = stats
   end
   s.data = new_data
 

@@ -8,6 +8,9 @@ by the e-class.
 `cost_function(n::VecExpr, op, costs)` is the cost of e-node `n`, where `op`
 is the operation (or the value) of the e-node and `costs` are the costs of its
 children. `costs` is only valid during the call: the vector is reused.
+
+The costs of the e-nodes of an e-class are compared as the cost function
+returns them. Only the smallest is converted to `cost_type`, to be stored.
 """
 struct Extractor{G<:EGraph,CostFun,Cost}
   g::G
@@ -121,15 +124,19 @@ function find_costs!(extractor::Extractor{G,CF,CT}) where {G,CF,CT}
         for child_id in v_children(n)
           push!(child_costs, costs[child_id])
         end
-        cost::CT = enode_cost(extractor.cost_function, n, get_constant(g, v_head(n)), child_costs)
+        cost = enode_cost(extractor.cost_function, n, get_constant(g, v_head(n)), child_costs)
         if cost < min_cost || (cost == min_cost && min_cost_node_idx != 0 && enode_precedes(n, nodes[min_cost_node_idx]))
           min_cost = cost
           min_cost_node_idx = idx
         end
       end
 
-      if min_cost != typemax(CT) && (best[eclass_id] == 0 || min_cost < costs[eclass_id])
-        costs[eclass_id] = min_cost
+      min_cost_node_idx == 0 && continue
+      # Comparing stored costs, not the costs that the cost function returns,
+      # ends the loop when the conversion to `CT` rounds up.
+      stored_cost = convert(CT, min_cost)
+      if best[eclass_id] == 0 || stored_cost < costs[eclass_id]
+        costs[eclass_id] = stored_cost
         best[eclass_id] = min_cost_node_idx
         did_something = true
       end

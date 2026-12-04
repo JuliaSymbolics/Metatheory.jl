@@ -127,6 +127,30 @@ end
   @test report.reason === :saturated
 end
 
+@testset "FreezingScheduler keeps the latest search of merged e-classes" begin
+  t = @theory a begin
+    f(a) --> a
+  end
+  # One e-class is searched in the first iteration and the other in the
+  # second. Merged, they make an e-class of 2 e-nodes searched in the second
+  # iteration, which is frozen whatever the order of the two.
+  for (first, second) in ((:x, :y), (:y, :x))
+    g = EGraph(:(h(x, y)))
+    a, b = addexpr!(g, first), addexpr!(g, second)
+    s = FreezingScheduler(g, t; default_eclass_size_limit = 1)
+    setiter!(s, 1)
+    inform!(s, 1, a, 0)
+    Schedulers.rebuild!(s)
+    setiter!(s, 2)
+    inform!(s, 1, b, 0)
+    union!(g, a, b)
+    rebuild!(g)
+    Schedulers.rebuild!(s)
+    setiter!(s, 3)
+    @test !cansearch(s, 1, find(g, a))
+  end
+end
+
 @testset "A theory can be used by many tasks at the same time" begin
   # https://github.com/JuliaSymbolics/Metatheory.jl/issues/224
   t = @theory a b c begin
