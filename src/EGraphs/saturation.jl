@@ -58,8 +58,14 @@ function bind_theory!(ws::Workspace, g::EGraph, theory::AbstractVector{<:Rewrite
     check_egraph_pattern(rule, rule.right)
   end
   empty!(ws.rule_constants)
+  empty!(ws.programs)
   for rule in theory
-    push!(ws.rule_constants, Id[add_constant!(g, c) for c in rule.constants])
+    constants = Id[add_constant!(g, c) for c in rule.constants]
+    push!(ws.rule_constants, constants)
+    # The sides of the rule that are instantiated, see `apply_rule!`
+    instantiated = rule.op === (-->) || rule.op === (==) || rule.op === (!=)
+    push!(ws.programs, instantiated ? instantiation_program(g, rule.right, constants) : InstantiateOp[])
+    push!(ws.programs, is_bidirectional(rule) ? instantiation_program(g, rule.left, constants) : InstantiateOp[])
   end
   ws
 end
@@ -298,71 +304,159 @@ function eqsat_search!(
 end
 
 """
-    instantiate_enode!(ws, g, bindings, isliteral_bitvec, p, insert = true)::Id
+    instantiation_program(g::EGraph, p::Pat, constants::Vector{Id})::Vector{InstantiateOp}
 
-The e-class of the term obtained from pattern `p` by replacing its variables
-with their `bindings`. The e-nodes of the term that are not in `g` are added to
-`g`. With `insert = false` nothing is added to `g`, and the result is `0` when
-`g` does not have the term.
+The program that instantiates pattern `p` in `g`, see [`InstantiateOp`](@ref).
+`constants` are the ids in `g` of the constants of the rule that `p` belongs to.
 """
-function instantiate_enode!(
+function instantiation_program(g::EGraph, p::Pat, constants::Vector{Id})::Vector{InstantiateOp}
+  program = InstantiateOp[]
+  push_instantiation_ops!(program, g, p, constants)
+  program
+end
+
+function push_instantiation_ops!(program::Vector{InstantiateOp}, g::EGraph, p::Pat, constants::Vector{Id})
+  if p.type === PAT_VARIABLE
+    push!(program, InstantiateOp(OP_VARIABLE, p.idx, 0, 0, 0, 0))
+  elseif p.type === PAT_SEGMENT
+    push!(program, InstantiateOp(OP_SEGMENT, p.idx, 0, 0, 0, 0))
+  elseif p.type === PAT_LITERAL
+    push!(program, InstantiateOp(OP_LITERAL, 0, 0, 0, constants[p.head_slot], 0))
+  elseif p.head isa Pat || p.head_slot == 0
+    push!(program, InstantiateOp(OP_INVALID, 0, 0, 0, 0, 0))
+  else
+    p.has_segment_children && push!(program, InstantiateOp(OP_MARK, 0, 0, 0, 0, 0))
+    for child in p.children
+      push_instantiation_ops!(program, g, child, constants)
+    end
+    head_id = constants[p.head_slot]
+    name_id = constants[p.name_slot]
+    # In e-graphs of `Expr`, the operation of a call is the name of the function
+    node_head_id = needs_operation_quoting(g) ? name_id : head_id
+    alt_head_id = node_head_id == name_id ? head_id : name_id
+    if p.has_segment_children
+      push!(program, InstantiateOp(OP_SEGMENT_NODE, 0, pattern_flags(p), name_id, node_head_id, alt_head_id))
+    else
+      ar = length(p.children)
+      signature = v_make_signature(name_id, ar)
+      push!(program, InstantiateOp(OP_NODE, ar, pattern_flags(p), signature, node_head_id, alt_head_id))
+    end
+  end
+  program
+end
+
+"""
+An e-node to fill in and add to `g` (`insert`), or to look up in `g`. An e-node
+that may be added is written where `g` stores its next e-node.
+"""
+@inline function instance_node!(
+  ws::Workspace,
+  g::EGraph,
+  insert::Bool,
+  flags::Id,
+  signature::Id,
+  head::Id,
+  arity::Int,
+)::VecExpr
+  insert ? tail_node!(g.nodes, flags, signature, head, arity) : scratch_node!(ws, flags, signature, head, arity)
+end
+
+"""
+Look e-node `n` up in `g` (not `insert`), or add it. An e-node added `into`
+the e-class of a match goes straight into that e-class when it can, see
+[`add_tail_into!`](@ref). Returns its e-class, and whether it was added to
+e-class `into`.
+"""
+@inline function commit!(ws::Workspace, g::EGraph, n::VecExpr, insert::Bool, into::Id)::Tuple{Id,Bool}
+  insert || return (lookup(g, n), false)
+  iszero(into) && return (add_tail!(g, n), false)
+  add_tail_into!(g, n, into, length(g.memo) < ws.enodelimit)
+end
+
+"""
+    instantiate!(ws, g, bindings, isliteral_bitvec, program, insert = true, into = 0)::Tuple{Id,Bool}
+
+The e-class of the term obtained from a pattern by replacing its variables with
+their `bindings`, built by the `program` of the pattern
+([`instantiation_program`](@ref)). The e-nodes of the term that are not in `g`
+are added to `g`, in post-order. With `insert = false` nothing is added to `g`,
+and the result is `0` when `g` does not have the term.
+
+When the term is instantiated to be merged with e-class `into`, its root e-node
+may be added to that e-class directly: the second result says if it was.
+"""
+function instantiate!(
   ws::Workspace,
   g::EGraph,
   bindings::Bindings,
   isliteral_bitvec::UInt64,
-  p::Pat,
+  program::Vector{InstantiateOp},
   insert::Bool = true,
-)::Id
-  if p.type === PAT_VARIABLE
-    # The variable is bound to an e-class, or to a literal by the id of its constant
-    v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
-    n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
-    return insert ? add!(g, n) : lookup(g, n)
-  elseif p.type === PAT_LITERAL
-    n = scratch_node!(ws, Id(0), Id(0), ws.constants[p.head_slot], 0)
-    return insert ? add!(g, n) : lookup(g, n)
-  end
-
-  # The e-classes of the children are collected on a stack, then moved to the e-node.
+  into::Id = Id(0),
+)::Tuple{Id,Bool}
+  # The e-classes of the terms are pushed on a stack, from which e-nodes take their children
   ids = ws.ids
   base = length(ids)
-  for child in p.children
-    if child.type === PAT_SEGMENT
+  marks = ws.marks
+  marks_base = length(marks)
+  id = Id(0)
+  merged = false
+  @inbounds for i in eachindex(program)
+    op = program[i]
+    code = op.code
+    # Only the root e-node can go into e-class `into`
+    into_here = i == lastindex(program) ? into : Id(0)
+    if code === OP_VARIABLE
+      # The variable is bound to an e-class, or to a literal by the id of its constant
+      id = bindings[op.arg]
+      if v_bitvec_check(isliteral_bitvec, op.arg)
+        (id, merged) = commit!(ws, g, instance_node!(ws, g, insert, Id(0), Id(0), id, 0), insert, into_here)
+      end
+    elseif code === OP_NODE || code === OP_SEGMENT_NODE
+      if code === OP_NODE
+        ar = op.arg
+        signature = op.signature
+      else
+        ar = length(ids) - Int(pop!(marks))
+        signature = v_make_signature(op.signature, ar)
+      end
+      top = length(ids) - ar
+      n = instance_node!(ws, g, insert, op.flags, signature, op.head, ar)
+      for j in 1:ar
+        n[VECEXPR_META_LENGTH + j] = ids[top + j]
+      end
+      truncate!(ids, top)
+      (id, merged) = commit!(ws, g, n, insert, into_here)
+      if !insert && iszero(id) && op.alt_head != op.head
+        v_set_head!(n, op.alt_head)
+        id = lookup(g, n)
+      end
+    elseif code === OP_LITERAL
+      (id, merged) = commit!(ws, g, instance_node!(ws, g, insert, Id(0), Id(0), op.head, 0), insert, into_here)
+    elseif code === OP_SEGMENT
       # A segment variable is bound to `[length, ids...]` in the segment buffer
       segments = ws.segments
-      offset = Int(bindings[child.idx])
+      offset = Int(bindings[op.arg])
       for j in 1:Int(segments[offset + 1])
         push!(ids, segments[offset + 1 + j])
       end
+      continue
+    elseif code === OP_MARK
+      push!(marks, length(ids) % UInt64)
+      continue
     else
-      id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, child, insert)
-      if iszero(id)
-        truncate!(ids, base)
-        return id
-      end
-      push!(ids, id)
+      throw(ArgumentError("a pattern whose operation is a pattern variable cannot be instantiated"))
     end
-  end
-
-  ar = length(ids) - base
-  head_id = ws.constants[p.head_slot]
-  name_id = ws.constants[p.name_slot]
-  # In e-graphs of `Expr`, the operation of a call is the name of the function
-  node_head_id = needs_operation_quoting(g) ? name_id : head_id
-  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), node_head_id, ar)
-  for i in 1:ar
-    @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
+    if iszero(id)
+      # Only a lookup fails
+      truncate!(ids, base)
+      truncate!(marks, marks_base)
+      return (id, false)
+    end
+    push!(ids, id)
   end
   truncate!(ids, base)
-
-  insert && return add!(g, n)
-
-  id = lookup(g, n)
-  if iszero(id) && head_id != name_id
-    v_set_head!(n, node_head_id == name_id ? head_id : name_id)
-    id = lookup(g, n)
-  end
-  id
+  (id, merged)
 end
 
 """
@@ -384,11 +478,17 @@ function instantiate_actual_param!(ws::Workspace, bindings::Bindings, isliteral_
 end
 
 
+"""
+What applying a match did: the e-classes `l` and `r` that are to be merged, or
+`merged` when the new e-node was added to the e-class of the match directly.
+"""
 struct RuleApplicationResult
   halt_reason::Symbol
   l::Id
   r::Id
+  merged::Bool
 end
+RuleApplicationResult(halt_reason::Symbol, l, r) = RuleApplicationResult(halt_reason, l, r, false)
 
 function apply_rule!(
   ws::Workspace,
@@ -399,18 +499,15 @@ function apply_rule!(
   id::Id,
   direction::Int,
 )::RuleApplicationResult
-  if rule.op === (-->) # DirectedRule
-    new_id::Id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, rule.right)
-    RuleApplicationResult(:nothing, new_id, id)
-  elseif rule.op === (==) # EqualityRule
-    pat_to_inst = direction == 1 ? rule.right : rule.left
-    new_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst)
-    RuleApplicationResult(:nothing, new_id, id)
+  if rule.op === (-->) || rule.op === (==) # DirectedRule, EqualityRule
+    program = direction == 1 ? ws.right_program : ws.left_program
+    (new_id, merged) = instantiate!(ws, g, bindings, isliteral_bitvec, program, true, id)
+    merged ? RuleApplicationResult(:nothing, 0, 0, true) : RuleApplicationResult(:nothing, new_id, id)
   elseif rule.op === (!=) # UnequalRule
     # The two sides must not be in the same e-class. Checking it does not
     # change the e-graph: the other side is looked up, not added.
-    pat_to_inst = direction == 1 ? rule.right : rule.left
-    other_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst, false)
+    program = direction == 1 ? ws.right_program : ws.left_program
+    (other_id, _) = instantiate!(ws, g, bindings, isliteral_bitvec, program, false)
 
     if !iszero(other_id) && find(g, id) == find(g, other_id)
       @debug "$rule produced a contradiction!"
@@ -452,6 +549,70 @@ end
 
 const CHECK_GOAL_EVERY_N_MATCHES = 20
 
+# How a run of matches ended, see `apply_run!`
+const RUN_DONE = 0 # the next match is of another rule, or there is none
+const RUN_STOP = 1 # the goal is reached, or a rule found a contradiction
+const RUN_LIMIT = 2 # the e-graph has too many e-nodes
+
+"""
+Apply the run of matches of rule `rule_idx` that starts at position `k` of
+`ws.matches`. The matches of a rule are next to each other in the buffer: the
+rule is taken from the theory, and its type resolved, once for every run.
+Returns the position of the next match, the updated counts of matches and of
+unions, and how the run ended.
+"""
+function apply_run!(
+  g::EGraph,
+  rule::RewriteRule,
+  rule_idx::Int,
+  k::Int,
+  n_matches::Int,
+  n_unions::Int,
+  rep::SaturationReport,
+  params::SaturationParams,
+  ws::Workspace,
+)::NTuple{4,Int}
+  matches = ws.matches
+  goal = params.goal
+  enodelimit = params.enodelimit
+  # A new e-node only goes straight into the e-class of its match when the
+  # e-graph stays within the limit: past it, the e-classes are not merged
+  ws.enodelimit = enodelimit > 0 ? enodelimit : typemax(Int)
+  while k < length(matches)
+    signed_idx = reinterpret(Int, matches[k + 1])
+    abs(signed_idx) == rule_idx || break
+
+    if n_matches % CHECK_GOAL_EVERY_N_MATCHES == 0 && goal(g)
+      @debug "Goal reached"
+      rep.reason = :goalreached
+      return (k, n_matches, n_unions, RUN_STOP)
+    end
+
+    n_matches += 1
+    id = matches[k]
+    isliteral_bitvec = matches[k + 2]
+    (res, k) = apply_match!(ws, g, rule, k, id, isliteral_bitvec, sign(signed_idx))
+
+    if res.halt_reason !== :nothing
+      rep.reason = res.halt_reason
+      return (k, n_matches, n_unions, RUN_STOP)
+    end
+
+    if enodelimit > 0 && length(g.memo) > enodelimit
+      @debug "Too many enodes"
+      rep.reason = :enodelimit
+      return (k, n_matches, n_unions, RUN_LIMIT)
+    end
+
+    if res.merged
+      n_unions += 1
+    elseif !iszero(res.l) && !iszero(res.r)
+      n_unions += union!(g, res.l, res.r)
+    end
+  end
+  (k, n_matches, n_unions, RUN_DONE)
+end
+
 function _eqsat_apply_impl!(
   g::EGraph,
   theory::AbstractVector{<:RewriteRule},
@@ -464,38 +625,15 @@ function _eqsat_apply_impl!(
   n_unions = 0
   k = 1
   while k < length(matches)
-    if n_matches % CHECK_GOAL_EVERY_N_MATCHES == 0 && params.goal(g)
-      @debug "Goal reached"
-      rep.reason = :goalreached
-      return n_unions
-    end
-
-    n_matches += 1
-
-    id = matches[k]
-    rule_idx = reinterpret(Int, matches[k + 1])
-    isliteral_bitvec = matches[k + 2]
-    direction = sign(rule_idx)
-    rule_idx = abs(rule_idx)
+    rule_idx = abs(reinterpret(Int, matches[k + 1]))
     rule = theory[rule_idx]
     ws.constants = ws.rule_constants[rule_idx]
-
-    (res, k) = @with_rule_type rule apply_match!(ws, g, rule, k, id, isliteral_bitvec, direction)
-
-    if res.halt_reason !== :nothing
-      rep.reason = res.halt_reason
-      return n_unions
-    end
-
-    if params.enodelimit > 0 && length(g.memo) > params.enodelimit
-      @debug "Too many enodes"
-      rep.reason = :enodelimit
-      break
-    end
-
-    if !iszero(res.l) && !iszero(res.r)
-      n_unions += union!(g, res.l, res.r)
-    end
+    ws.right_program = ws.programs[2rule_idx - 1]
+    ws.left_program = ws.programs[2rule_idx]
+    (k, n_matches, n_unions, outcome) =
+      @with_rule_type rule apply_run!(g, rule, rule_idx, k, n_matches, n_unions, rep, params, ws)
+    outcome == RUN_STOP && return n_unions
+    outcome == RUN_LIMIT && break
   end
 
   empty!(matches)

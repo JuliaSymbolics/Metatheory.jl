@@ -123,3 +123,16 @@ function find(uf::UnionFind, i::Id)
   root
 end
 
+"""
+    find_root(uf::UnionFind, i::Id)
+
+The same as [`find`](@ref), without path compression: nothing is written to `uf`.
+"""
+function find_root(uf::UnionFind, i::Id)
+  parents = uf.parents
+  while i != parents[i]
+    i = parents[i]
+  end
+  i
+end
+

@@ -35,6 +35,19 @@ Base.@kwdef mutable struct EMatchCompilerState
 
   "Positions, in the constants of the rule, of the constants that the program reads"
   constant_slots::Vector{Int} = Int[]
+
+  """
+  Addresses of the bind instructions that can take their e-nodes from a list of
+  candidates (`ws.candidates`) instead of scanning the e-class.
+  """
+  candidate_addresses::Vector{Int} = Int[]
+
+  """
+  For the address of a term of variables that all appear among the children of
+  a sibling term: `(σ address of the sibling, sibling pattern, positions of the variables in the sibling)`,
+  see [`sibling_hint`](@ref).
+  """
+  sibling_hints::Dict{Int,Any} = Dict{Int,Any}()
 end
 
 "The flags of the e-nodes that pattern `p` can match."
@@ -90,7 +103,8 @@ of matches, appending one record per match to `ws.matches`. It returns as soon
 as `ws.limit` matches were found.
 
 The e-graph must be rebuilt, and `root_id` the id of one of its e-classes: an
-e-matcher relies on the e-nodes being canonical and sorted by signature. All
+e-matcher relies on the e-nodes being canonical and sorted by signature, and on
+the signature masks of the e-classes. It does not write to the e-graph. All
 scratch memory is taken from `ws`, where `ws.constants` must hold the ids, in
 `g`, of the constants of the rule and `ws.ground_ids` the e-classes of the
 ground terms of the pattern (see `EGraphs.lookup_ground_terms!`).
@@ -149,6 +163,12 @@ function ematch_compile(p, pvars, direction)
       $(literal_id_decls...)
       $(seg_offset_decls...)
       $(seg_matches_decls...)
+      # Candidate e-nodes of the bind instructions that know one of their children
+      cand = ws.candidates
+      Metatheory.truncate!(cand, 0)
+      $([:($(Symbol(:cand_pos, i)) = 0) for i in state.candidate_addresses]...)
+      $([:($(Symbol(:cand_base, i)) = 0) for i in state.candidate_addresses]...)
+      $([:($(Symbol(:cand_end, i)) = 0) for i in state.candidate_addresses]...)
 
       n_matches = 0
 
@@ -279,9 +299,27 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
   state.memsize += nargs
 
   push!(state.enode_idx_addresses, addr)
-  push!(state.program, bind_expr(state, addr, p, memrange))
+  # The root is searched in every e-class that has its operation. A term below
+  # the root can know some of its children already: the e-classes of variables
+  # bound before, and of ground terms.
+  bound = addr == state.first_nonground ? BoundChild[] : bound_children(p, state)
+  push!(state.program, bind_expr(state, addr, p, memrange, bound, get(state.sibling_hints, addr, nothing)))
+  for i in 1:nargs
+    hint = sibling_hint(p, i, memrange)
+    hint === nothing || (state.sibling_hints[memrange[i]] = hint)
+  end
+  # The children that are checked without trying e-nodes come first: a term
+  # after them knows their e-classes. The order of the others, which is the
+  # order of the matches, does not change.
+  is_check(child) =
+    (child.type === PAT_VARIABLE && !(child.predicate isa Base.Fix2{typeof(isa)})) ||
+    child.type === PAT_LITERAL ||
+    (child.type === PAT_EXPR && haskey(state.ground_terms_to_addr, child))
   for (i, child_p) in enumerate(arguments(p))
-    ematch_compile!(child_p, state, memrange[i])
+    is_check(child_p) && ematch_compile!(child_p, state, memrange[i])
+  end
+  for (i, child_p) in enumerate(arguments(p))
+    is_check(child_p) || ematch_compile!(child_p, state, memrange[i])
   end
 end
 
@@ -377,42 +415,216 @@ end
 # Actual Instructions
 # ==============================================================
 
+"A child whose e-class is known when its parent is matched: `(position, expression of the id of the e-class, statements to run before)`."
+const BoundChild = Tuple{Int,Any,Vector{Expr}}
+
+"""
+The children of `p` whose e-class is known when `p` is matched: the variables
+bound before, the ground terms, and the terms made of those, which are found in
+the hashcons. The id of the e-class of such a term is `0` when the e-graph does
+not have the term, and `EGraphs.AMBIGUOUS_CLASS` when it has it in two e-classes.
+"""
+function bound_children(p::Pat, state::EMatchCompilerState)::Vector{BoundChild}
+  bound = BoundChild[]
+  for (i, child) in enumerate(arguments(p))
+    prelude = Expr[]
+    class_id = bound_class!(prelude, child, state)
+    class_id === nothing || push!(bound, (i, class_id, prelude))
+  end
+  bound
+end
+
+function bound_class!(prelude::Vector{Expr}, p::Pat, state::EMatchCompilerState)
+  if p.type === PAT_VARIABLE
+    addr = state.patvar_to_addr[p.idx]
+    return addr > 0 ? Symbol(:σ, addr) : nothing
+  elseif haskey(state.ground_terms_to_addr, p)
+    return Symbol(:σ, state.ground_terms_to_addr[p])
+  elseif p.type === PAT_EXPR && !(p.head isa Pat) && !p.has_segment_children
+    inner = Expr[]
+    children = Any[]
+    for child in arguments(p)
+      class_id = bound_class!(inner, child, state)
+      class_id === nothing && return nothing
+      push!(children, class_id)
+    end
+    append!(prelude, inner)
+    head_id = constant_sym!(state, p.head_slot)
+    name_id = constant_sym!(state, p.name_slot)
+    resolved = gensym(:resolved)
+    push!(
+      prelude,
+      :(
+        $resolved = Metatheory.EGraphs.resolve_term(
+          g, ws, $(pattern_flags(p)), v_make_signature($name_id, $(arity(p))), $head_id, $name_id, $(children...),
+        )
+      ),
+    )
+    return resolved
+  end
+  nothing
+end
+
+"""
+    sibling_hint(p::Pat, i::Int, memrange)
+
+When child `i` of `p` is a term of variables that all appear among the children
+of another child of `p`, as `~a + ~b` in `(~a + ~b) * (~b - ~a)`: the σ address
+of that sibling, its pattern, and the positions of the variables in it. An
+e-node that matches the child can then be found from every e-node that matches
+the sibling, by looking it up in the hashcons. `nothing` otherwise.
+"""
+function sibling_hint(p::Pat, i::Int, memrange)
+  children = arguments(p)
+  child = children[i]
+  is_flat(q) = q.type === PAT_EXPR && !(q.head isa Pat) && !q.has_segment_children && !q.isground
+  is_flat(child) && !isempty(child.children) && all(c -> c.type === PAT_VARIABLE, child.children) || return nothing
+  for (j, sibling) in enumerate(children)
+    (j != i && is_flat(sibling)) || continue
+    positions = [findfirst(c -> c.type === PAT_VARIABLE && c.idx == v.idx, sibling.children) for v in child.children]
+    any(isnothing, positions) && continue
+    return (memrange[j], sibling, Tuple(Int.(positions)))
+  end
+  nothing
+end
+
 """
 Bind instruction for a PAT_EXPR: try the e-nodes of the e-class in σ`addr`
 that have the operation and the number of children of the pattern, one for
 each time the instruction is entered. They are next to each other, because the
 e-nodes of an e-class are sorted by signature.
+
+When more is known about the term, only some of those e-nodes are tried: the
+candidates (see `src/EGraphs/candidates.jl`), by increasing id, which is the
+order of the e-class.
+
+- `bound` are the children whose e-class is known when the instruction is
+  entered (`bound_children`). With all of them known, the e-node is found in
+  the hashcons. With some of them known, the candidates are taken from the
+  parents of the first known child, when those are few.
+- `hint` says that the e-node can be found from the e-nodes that match a
+  sibling term (`sibling_hint`): they give the candidates when they are few.
 """
-function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange)
+function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange, bound = BoundChild[], hint = nothing)
   @assert p.type === PAT_EXPR
   head_id = constant_sym!(state, p.head_slot)
   name_id = constant_sym!(state, p.name_slot)
   enode_idx = Symbol(:enode_idx, addr)
-  quote
-    nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
-    signature = v_make_signature($name_id, $(arity(p)))
-    # Entering the instruction after it tried every e-node: find the first one
-    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+  σ = Symbol(:σ, addr)
+  flags = pattern_flags(p)
+
+  node_matched() = quote
+    # When this node does not match, backtracking tries the next one.
+    v_flags(n) === $flags || @goto backtrack
+    v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+
+    # Node has matched.
+    $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
+    pc += 0x0001
+    @goto compute
+  end
+
+  scan = quote
+    # Entering the instruction after it tried every e-node: find the first one,
+    # unless the e-class has no e-node with the signature
+    if $enode_idx == 1
+      iszero(eclass.signature_mask & Metatheory.EGraphs.signature_bit(signature)) && @goto backtrack
+      $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature)
+    end
     if $enode_idx <= length(nodes)
       n = @inbounds nodes[$enode_idx]
       if v_signature(n) === signature
         $(push_pc_expr())
         $enode_idx += 1
-
-        # When this node does not match, backtracking tries the next one.
-        v_flags(n) === $(pattern_flags(p)) || @goto backtrack
-        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
-
-        # Node has matched.
-        $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
-        pc += 0x0001
-        @goto compute
+        $(node_matched())
       end
     end
 
     # No e-node is left. Restart from the first option
     $enode_idx = 1
     @goto backtrack
+  end
+
+  if isempty(bound) && hint === nothing
+    return quote
+      eclass = Metatheory.EGraphs.canonical_class(g, $σ)
+      nodes = eclass.nodes
+      signature = v_make_signature($name_id, $(arity(p)))
+      $scan
+    end
+  end
+
+  push!(state.candidate_addresses, addr)
+  cand_pos = Symbol(:cand_pos, addr)
+  cand_base = Symbol(:cand_base, addr)
+  cand_end = Symbol(:cand_end, addr)
+
+  collect_candidates = if isempty(bound)
+    (sibling_addr, sibling, positions) = hint
+    sibling_name = constant_sym!(state, sibling.name_slot)
+    quote
+      sibling_nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, sibling_addr))).nodes
+      if Metatheory.EGraphs.prefer_candidates(length(sibling_nodes), length(nodes))
+        $cand_base = length(cand)
+        Metatheory.EGraphs.sibling_candidates!(
+          cand, g, ws, $flags, signature, $head_id, $name_id, $σ,
+          sibling_nodes, v_make_signature($sibling_name, $(arity(sibling))), $positions,
+        )
+        $cand_pos = $cand_base + 1
+        $cand_end = length(cand)
+      end
+    end
+  elseif length(bound) == arity(p)
+    quote
+      $(reduce(vcat, [prelude for (_, _, prelude) in bound])...)
+      $cand_base = length(cand)
+      if Metatheory.EGraphs.lookup_candidates!(
+        cand, g, ws, $flags, signature, $head_id, $name_id, $σ, $([class_id for (_, class_id, _) in bound]...),
+      )
+        $cand_pos = $cand_base + 1
+        $cand_end = length(cand)
+      end
+    end
+  else
+    (position, class_id, prelude) = first(bound)
+    quote
+      $(prelude...)
+      bound_id = $class_id
+      # The e-graph does not have the child: no e-node can match
+      iszero(bound_id) && @goto backtrack
+      if bound_id !== Metatheory.EGraphs.AMBIGUOUS_CLASS
+        parents = Metatheory.EGraphs.canonical_class(g, bound_id).parents
+        if Metatheory.EGraphs.prefer_candidates(length(parents), length(nodes))
+          $cand_base = length(cand)
+          Metatheory.EGraphs.bound_child_candidates!(cand, g, parents, signature, $position, bound_id, $σ)
+          $cand_pos = $cand_base + 1
+          $cand_end = length(cand)
+        end
+      end
+    end
+  end
+
+  quote
+    eclass = Metatheory.EGraphs.canonical_class(g, $σ)
+    nodes = eclass.nodes
+    signature = v_make_signature($name_id, $(arity(p)))
+    if $enode_idx == 1 && $cand_pos == 0
+      iszero(eclass.signature_mask & Metatheory.EGraphs.signature_bit(signature)) && @goto backtrack
+      $collect_candidates
+    end
+    if $cand_pos != 0
+      if $cand_pos <= $cand_end
+        n = @inbounds g.nodes[cand[$cand_pos]]
+        $(push_pc_expr())
+        $cand_pos += 1
+        $(node_matched())
+      end
+      # No candidate is left. Restart from the first option
+      Metatheory.truncate!(cand, $cand_base)
+      $cand_pos = 0
+      @goto backtrack
+    end
+    $scan
   end
 end
 
