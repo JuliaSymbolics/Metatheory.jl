@@ -13,9 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         version:
-          - "1.11" # Replace this with the minimum Julia version that your package supports. E.g. if your package requires Julia 1.5 or higher, change this to '1.5'.
-          - "1.12"
-          - "1.13"
+          - "1.13" # Replace this with the minimum Julia version that your package supports. E.g. if your package requires Julia 1.5 or higher, change this to '1.5'.
           - "~1.14.0-0" # the pre-releases of 1.14, then 1.14
           - "1" # Leave this line unchanged. '1' will automatically expand to the latest stable 1.x release of Julia.
           - "nightly"

@@ -7,21 +7,26 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.package.user }}/${{ matrix.package.repo }}
+    name: ${{ matrix.package.repo }}/${{ matrix.package.group }}
     runs-on: ${{ matrix.os }}
+    env:
+      GROUP: ${{ matrix.package.group }}
     strategy:
       fail-fast: false
       matrix:
         julia-version: [1]
         os: [ubuntu-latest]
         package:
-          # Packages that depend on the 3.0 branch of Metatheory
-          - { user: philtomson, repo: Luminal.jl }
-          - { user: nmheim, repo: OptiFloat.jl }
+          - { user: SciML, repo: ModelingToolkit.jl, group: All }
+          - { user: SciML, repo: Catalyst.jl, group: All }
+          - { user: SciML, repo: NeuralPDE.jl, group: NNPDE }
+          - { user: SciML, repo: DataDrivenDiffEq.jl, group: Standard }
+          - { user: JuliaSymbolics, repo: Symbolics.jl, group: All }
+          - { user: JuliaSymbolics, repo: SymbolicUtils.jl, group: All }
 
     steps:
       - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v1
         with:
           version: ${{ matrix.julia-version }}
           arch: x64

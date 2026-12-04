@@ -1,4 +1,5 @@
 # 3.0
+- Requires Julia 1.13.
 - Updated TermInterface to 2.0
 - The constants of an e-graph are identified exactly, by type and `isequal`: `1`, `1.0` and `true` are different constants, and so are two values whose hashes collide. A literal in a rule only matches constants of its own type. ([#287](https://github.com/JuliaSymbolics/Metatheory.jl/issues/287), [#271](https://github.com/JuliaSymbolics/Metatheory.jl/issues/271))
 - `BackoffScheduler` behaves like the one of egg: a rule is banned on the number of its own matches, the matches of a rule that gets banned are discarded, and the search for a rule stops at its match limit. ([#248](https://github.com/JuliaSymbolics/Metatheory.jl/issues/248))

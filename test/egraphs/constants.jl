@@ -2,6 +2,11 @@ using Metatheory, Test
 
 # Constants of an e-graph are identified exactly: by type and `isequal`,
 # never by their hash alone.
+#
+# The extracted terms are compared with `==`, which on `Expr` compares the
+# types of the literals from Julia 1.13 on: `:(f(3, 3)) != :(f(3, 3.0))`.
+# TODO: compare the types of the literals explicitly if Julia versions older
+# than 1.13, where `:(f(3, 3)) == :(f(3, 3.0))`, are supported again.
 
 @testset "Constants of different types stay different" begin
   # hash(1) == hash(1.0) == hash(true)
