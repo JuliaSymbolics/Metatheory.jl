@@ -7,7 +7,7 @@
 
 using Metatheory, Test
 
-include("../../examples/prove.jl")
+include(joinpath(dirname(pathof(Metatheory)), "../examples/prove.jl"))
 
 #
 # Original source: Douglas Hofstadter: Gödel, Escher, Bach: An Eternal Golden Braid, 1999, pp 42-43

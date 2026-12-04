@@ -162,7 +162,7 @@ end
 # The final ruleset then looks like below and correctly renames variables when needed:
 
 λT = @theory v e c v1 v2 a b body begin
-  # let(v,e,body) means let v = e in body
+  ## let(v,e,body) means let v = e in body
   Let(v, e, c::Any) --> c
   Let(v1, e, Variable(v1)) --> e
   Let(v1, e, Variable(v2)) => v1 == v2 ? e : Variable(v2)
@@ -184,7 +184,7 @@ g = EGraph{LambdaExpr,LambdaAnalysis}(ex)
 params = SaturationParams(timer = false, check_memo = true, check_analysis = true)
 saturate!(g, λT, params)
 let result = extract!(g, astsize)
-  # α-renaming uses αx_y (see alpha_fresh)
+  ## α-renaming uses αx_y (see alpha_fresh)
   @test result isa λ
   @test result.x == Symbol("αx_y")
   @test result.body isa Apply
