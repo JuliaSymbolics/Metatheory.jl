@@ -63,6 +63,49 @@ end
   @test repr(r2) == repr(r_rtl)
 end
 
+# Saturate the e-graph of `start` with `rules`. Returns the reason saturation
+# stopped, and whether `target` ends up in the e-class of `start`.
+function saturate_and_compare(rules, start, target)
+  g = EGraph(start)
+  rep = saturate!(g, rules)
+  (rep.reason, in_same_class(g, g.root, addexpr!(g, target)))
+end
+
+@testset "Inverting rules" begin
+  # https://github.com/JuliaSymbolics/Metatheory.jl/issues/329
+  r = @rule f(~x) --> g(~x)
+  @test inv(r) isa DirectedRule
+  @test inv(r) == (@rule g(~x) --> f(~x))
+  @test inv(r)(:(g(a))) == :(f(a))
+  @test isnothing(inv(r)(:(f(a))))
+  @test inv(inv(r))(:(f(a))) == :(g(a))
+  @test saturate_and_compare([inv(r)], :(g(a)), :(f(a))) == (:saturated, true)
+  @test saturate_and_compare([inv(r)], :(f(a)), :(g(a))) == (:saturated, false)
+
+  # The predicates of the left-hand side hold for the inverse
+  p = @rule ~x::Int + ~y --> g(~x, ~y)
+  @test p(:(1 + b)) == :(g(1, b))
+  @test inv(p)(:(g(1, b))) == :(1 + b)
+  @test isnothing(inv(p)(:(g(1.5, b))))
+  @test saturate_and_compare([inv(p)], :(g(1, b)), :(1 + b)) == (:saturated, true)
+  @test saturate_and_compare([inv(p)], :(g(1.5, b)), :(1.5 + b)) == (:saturated, false)
+
+  # The inverse would have an unbound pattern variable
+  @test_throws ArgumentError inv(@rule f(~x, ~y) --> g(~x))
+  # A dynamic rule has no right-hand side to match
+  @test_throws ErrorException inv(@rule f(~x) => g(~x))
+
+  eq = @rule f(~x) == g(~x)
+  @test saturate_and_compare([inv(eq)], :(f(a)), :(g(a))) == (:saturated, true)
+  @test saturate_and_compare([inv(eq)], :(g(a)), :(f(a))) == (:saturated, true)
+
+  # An anti-rule only finds a contradiction when its two sides are equal
+  neq = @rule f(~x) != g(~x)
+  @test first(saturate_and_compare([inv(neq)], :(f(a)), :(f(a)))) == :saturated
+  @test first(saturate_and_compare([inv(neq)], :(g(a)), :(g(a)))) == :saturated
+  @test first(saturate_and_compare([inv(neq), r], :(f(a)), :(g(a)))) == :contradiction
+end
+
 @testset "Theory-level predicates" begin
   # Type predicate on a theory slot: x::Number only matches numeric values
   t = @theory x::Number y begin

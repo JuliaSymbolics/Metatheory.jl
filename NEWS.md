@@ -12,6 +12,7 @@
 - An e-node has at most `VECEXPR_MAX_ARITY` (2^20 - 1) children: adding a larger term to an e-graph is an error.
 - Predicates of segment variables (`~~x::p`) work, as in SymbolicUtils: a function gets the vector of the matched arguments, a type is checked on each of them. In e-graphs a function gets the e-graph and the vector of the matched e-classes, and a type requires each of these e-classes to have a literal of the type.
 - A pattern variable that only appears on the right-hand side of a `-->` rule is an error when the rule is defined ([#266](https://github.com/JuliaSymbolics/Metatheory.jl/issues/266)).
+- `inv(rule)` inverts `-->`, `==` and `!=` rules, in classical rewriting and in e-graphs ([#329](https://github.com/JuliaSymbolics/Metatheory.jl/issues/329)). A `-->` rule can be inverted when all the pattern variables of its left-hand side appear on its right-hand side: its predicates then hold on both sides, as those of an equality. Inverting another rule is an `ArgumentError`. `ematch_compile(p, pvars)` has no `direction` argument: the sign of the `rule_idx` given to an e-matcher tells which side of the rule it matched.
 - In dynamic rules (`=>`) applied to e-graphs, a variable with a predicate function is always bound to an e-class, and a segment variable to a vector of e-classes.
 - Anti-rules (`!=`) no longer add e-nodes to the e-graph.
 - Segment variables in e-graphs match every e-node of an e-class.

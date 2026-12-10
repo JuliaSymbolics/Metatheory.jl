@@ -425,6 +425,9 @@ macro rule(args...)
 
   ematcher_right_expr = :nothing
   matcher_right_expr = :nothing
+  # The right-hand side is matched by bidirectional rules, and by the inverse
+  # (`inv`) of a directed rule that has all its pattern variables on that side.
+  match_right = false
 
   rhs_pat = pat_empty()
   # TODO  have a failing function
@@ -449,8 +452,9 @@ macro rule(args...)
     end
     setdebrujin!(rhs_pat, pvars)
     rhs_original = r
+    match_right = op != :(-->) || issubset(ppvars, patvars(rhs_pat))
     # A pattern variable has one predicate, wherever it is written.
-    op == :(-->) ? Patterns.unify_predicates!(lhs) : Patterns.unify_predicates!(lhs, rhs_pat)
+    match_right ? Patterns.unify_predicates!(lhs, rhs_pat) : Patterns.unify_predicates!(lhs)
     Patterns.index_constants!(rhs_pat, constants)
   end
   op == :(=>) && Patterns.unify_predicates!(lhs)
@@ -464,15 +468,18 @@ macro rule(args...)
 
   # The compiled matchers are not escaped: they only refer to names of this
   # package, which must not be looked up in the module that defines the rule.
-  ematcher_left_expr = ematch_compile(lhs, pvars, 1)
+  ematcher_left_expr = ematch_compile(lhs, pvars)
 
   if op in (:(==), :(!=)) # Bidirectional rule
-    ematcher_right_expr = ematch_compile(rhs_pat, pvars, -1)
-    matcher_right_expr = match_compile(rhs_pat, pvars)
     extravars = setdiff(pvars, patvars(lhs) ∩ patvars(rhs_pat))
     if !isempty(extravars)
       error("unbound pattern variables $extravars when creating bidirectional rule")
     end
+  end
+
+  if match_right
+    ematcher_right_expr = ematch_compile(rhs_pat, pvars)
+    matcher_right_expr = match_compile(rhs_pat, pvars)
   end
 
   matcher_left_expr = match_compile(lhs, pvars)

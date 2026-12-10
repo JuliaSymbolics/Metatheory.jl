@@ -169,8 +169,19 @@ function instantiate(left::Expr, pat::Pat, bindings)
   end
 end
 
-"Inverts the direction of a rewrite rule, swapping the LHS and the RHS"
+"""
+Inverts the direction of a rewrite rule, swapping the LHS and the RHS.
+
+A rule can be inverted only if every pattern variable of its left-hand side
+appears on its right-hand side: otherwise it is an `ArgumentError`.
+"""
 function Base.inv(r::RewriteRule)
+  unbound = setdiff(patvars(r.left), patvars(r.right))
+  isempty(unbound) || throw(
+    ArgumentError(
+      "cannot invert rule `$r`: pattern variable(s) $(join(unbound, ", ")) on its left-hand side do not appear on its right-hand side.",
+    ),
+  )
   RewriteRule(
     name = r.name,
     op = r.op,

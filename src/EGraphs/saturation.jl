@@ -199,7 +199,9 @@ end
 
 """
 Search the e-classes where `pattern` can match, with the e-matcher compiled
-from `pattern`. Returns the number of matches found, at most `limit`.
+from `pattern`. Returns the number of matches found, at most `limit`. The
+matches record `direction * rule_idx`: `direction` is `1` when `pattern` is the
+left-hand side of the rule, `-1` when it is the right-hand side.
 
 The function is compiled for every e-matcher: calling it is the only dynamic
 dispatch of the search of a pattern.
@@ -209,6 +211,7 @@ function search_pattern!(
   ematcher!::F,
   pattern::Pat,
   rule_idx::Int,
+  direction::Int,
   scheduler::AbstractScheduler,
   ws::Workspace,
   limit::Int,
@@ -220,7 +223,7 @@ function search_pattern!(
     cansearch(scheduler, rule_idx, id) || continue
     n_matches >= limit && break
     ws.limit = limit - n_matches
-    n_class_matches::Int = ematcher!(g, rule_idx, id, ws)
+    n_class_matches::Int = ematcher!(g, direction * rule_idx, id, ws)
     n_matches += n_class_matches
     inform!(scheduler, rule_idx, id, n_class_matches)
   end
@@ -236,9 +239,9 @@ function search_rule!(
   ws::Workspace,
   limit::Int,
 )::Int
-  n_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, scheduler, ws, limit)::Int
+  n_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, 1, scheduler, ws, limit)::Int
   if is_bidirectional(rule) && n_matches < limit
-    n_matches += search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, scheduler, ws, limit - n_matches)::Int
+    n_matches += search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, -1, scheduler, ws, limit - n_matches)::Int
   end
   n_matches
 end
