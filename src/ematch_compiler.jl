@@ -79,7 +79,7 @@ function build_dispatch_chain(program::Vector{Expr})
 end
 
 """
-    ematch_compile(p::Pat, pvars, direction)
+    ematch_compile(p::Pat, pvars)
 
 Compile pattern `p` to the definition of a function, the e-matcher of the pattern:
 
@@ -87,7 +87,9 @@ Compile pattern `p` to the definition of a function, the e-matcher of the patter
 
 It searches the e-class `root_id` of `g` for the pattern and returns the number
 of matches, appending one record per match to `ws.matches`. It returns as soon
-as `ws.limit` matches were found.
+as `ws.limit` matches were found. A record holds `rule_idx` as it is given: its
+sign tells which side of the rule was matched, positive for the left-hand side
+and negative for the right-hand side.
 
 The e-graph must be rebuilt, and `root_id` the id of one of its e-classes: an
 e-matcher relies on the e-nodes being canonical and sorted by signature. All
@@ -97,7 +99,7 @@ ground terms of the pattern (see `EGraphs.lookup_ground_terms!`).
 
 The constants of `p` must have been indexed with `Patterns.index_constants!`.
 """
-function ematch_compile(p, pvars, direction)
+function ematch_compile(p, pvars)
   # Create the compiler state with the right number of pattern variables
   state = EMatchCompilerState(; patvar_to_addr = fill(-1, length(pvars)))
 
@@ -113,7 +115,7 @@ function ematch_compile(p, pvars, direction)
 
   ematch_compile!(p, state, state.first_nonground)
 
-  push!(state.program, yield_expr(state.patvar_to_addr, state.segment_patvar_syms, direction))
+  push!(state.program, yield_expr(state.patvar_to_addr, state.segment_patvar_syms))
 
   # Declare local variables for the segment buffer offsets (one per segment patvar).
   # typemax(UInt64) means "this instruction holds no segment in the buffer".
@@ -630,7 +632,7 @@ For regular patvars: binding_i = e-class ID, or the id of the constant when the 
 For segment patvars: binding_i = offset into the segment buffer where
   [seg_len, child_id_1, ..., child_id_seg_len] is stored.
 """
-function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol}, direction::Int)
+function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol})
   bindings = map(enumerate(patvar_to_addr)) do (i, addr)
     if addr == -2
       # Segment patvar: the buffer offset stored in the local seg_offset symbol
@@ -645,7 +647,7 @@ function yield_expr(patvar_to_addr, segment_patvar_syms::Dict{Int,Symbol}, direc
     match = resize!(ematch_buffer, match_start + $(3 + length(bindings))).mem
     @inbounds begin
       match[match_start + 1] = root_id
-      match[match_start + 2] = reinterpret(UInt64, rule_idx * $direction)
+      match[match_start + 2] = reinterpret(UInt64, rule_idx)
       match[match_start + 3] = isliteral_bitvec
       $([:(match[match_start + $(3 + i)] = $binding) for (i, binding) in enumerate(bindings)]...)
     end

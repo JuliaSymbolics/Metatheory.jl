@@ -178,22 +178,28 @@ function constant_slot!(constants::Vector{Any}, c)::Int
 end
 
 """
-    unify_predicates!(patterns::Pat...)
+    unify_patvars!(patterns::Pat...)
 
 A pattern variable that occurs several times is bound once and then compared
-for equality, so every occurrence must carry the same predicate. Give all
-occurrences of a variable, in all of `patterns`, the predicates written on any
-of them: they must all hold. Two type predicates are combined by intersecting
-the types, two predicate functions by [`AllPredicates`](@ref). A type and a
-function on the same variable are rejected.
+for equality, so all its occurrences, in all of `patterns`, must agree:
 
-The patterns of an equality (`==`) or of an anti-rule (`!=`) are unified
-together: the predicates of the rule hold whichever side is matched.
+- A variable is a slot (`~x`) or a segment (`~~x`, `~x...`) wherever it is
+  written: a slot matches one term and a segment a sequence of terms, so writing
+  a variable both ways is an `ArgumentError`.
+- Every occurrence gets the predicates written on any of them: they must all
+  hold. Two type predicates are combined by intersecting the types, two
+  predicate functions by [`AllPredicates`](@ref). A type and a function on the
+  same variable are rejected.
+
+The two sides of a `-->`, `==` or `!=` rule are unified together: the
+predicates of the rule hold whichever side they are written on and whichever
+side is matched.
 """
-function unify_predicates!(patterns::Pat...)
+function unify_patvars!(patterns::Pat...)
+  kinds = Dict{Symbol,PatternType}()
   predicates = Dict{Symbol,Function}()
   for p in patterns
-    collect_predicates!(predicates, p)
+    collect_patvars!(kinds, predicates, p)
   end
   isempty(predicates) && return
   for p in patterns
@@ -201,14 +207,22 @@ function unify_predicates!(patterns::Pat...)
   end
 end
 
-function collect_predicates!(predicates::Dict{Symbol,Function}, p::Pat)
+function collect_patvars!(kinds::Dict{Symbol,PatternType}, predicates::Dict{Symbol,Function}, p::Pat)
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
+    get!(kinds, p.name, p.type) === p.type || throw(
+      ArgumentError(
+        "pattern variable `$(p.name)` is written both as a slot, `~$(p.name)`, and as a segment, `~~$(p.name)`: \
+         a slot matches one term and a segment a sequence of terms, write it one way. \
+         To use the terms of the segment as one argument, wrap them in a term, as in `[~~$(p.name)]`: \
+         `~~$(p.name)` alone splices them.",
+      ),
+    )
     p.predicate === alwaystrue && return
     predicates[p.name] = haskey(predicates, p.name) ? both_predicates(p.name, predicates[p.name], p.predicate) : p.predicate
   elseif p.type === PAT_EXPR
-    p.head isa Pat && collect_predicates!(predicates, p.head)
+    p.head isa Pat && collect_patvars!(kinds, predicates, p.head)
     for child in p.children
-      collect_predicates!(predicates, child)
+      collect_patvars!(kinds, predicates, child)
     end
   end
 end
