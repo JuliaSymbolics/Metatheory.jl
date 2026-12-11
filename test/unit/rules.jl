@@ -45,7 +45,7 @@ end
   r = @rule f(~x) --> ~x
   @test r == eval(:(@rule $(Meta.parse(repr(r)))))
 
-  r = @rule Main.f(~~x) --> ~x
+  r = @rule Main.f(~~x) --> g(~~x)
   @test r == eval(:(@rule $(Meta.parse(repr(r)))))
 end
 
@@ -104,6 +104,15 @@ end
   @test first(saturate_and_compare([inv(neq)], :(f(a)), :(f(a)))) == :saturated
   @test first(saturate_and_compare([inv(neq)], :(g(a)), :(g(a)))) == :saturated
   @test first(saturate_and_compare([inv(neq), r], :(f(a)), :(g(a)))) == :contradiction
+
+  # A segment variable is a segment on both sides
+  s = @rule f(~~xs) --> g(~~xs)
+  @test inv(s)(:(g(a, b))) == :(f(a, b))
+  @test inv(s)(:(g())) == :(f())
+  @test saturate_and_compare([inv(s)], :(g(a, b)), :(f(a, b))) == (:saturated, true)
+  s = @rule f(~x, ~~xs) --> g(~~xs, h(~x))
+  @test inv(s)(:(g(a, b, h(c)))) == :(f(c, a, b))
+  @test saturate_and_compare([inv(s)], :(g(a, b, h(c))), :(f(c, a, b))) == (:saturated, true)
 end
 
 @testset "Theory-level predicates" begin
@@ -162,6 +171,57 @@ end
   # Two types with no value in common are rejected: the rule could never match
   @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule h(~x::Int, ~x::String) --> 0))
   @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) == g(~x::String)))
+end
+
+@testset "Predicates on the right-hand side of a --> rule" begin
+  # They restrict the matches, also when the rule drops a variable
+  r = @rule f(~x, ~y) --> g(~x::Int)
+  @test r(:(f(1, b))) == :(g(1))
+  @test isnothing(r(:(f(a, b))))
+  @test saturate_and_compare([r], :(f(1, b)), :(g(1))) == (:saturated, true)
+  @test saturate_and_compare([r], :(f(a, b)), :(g(a))) == (:saturated, false)
+
+  r = @rule f(~x) --> g(~x::_iseven)
+  @test r(:(f(2))) == :(g(2))
+  @test isnothing(r(:(f(3))))
+  @test inv(r)(:(g(2))) == :(f(2))
+  @test isnothing(inv(r)(:(g(3))))
+
+  # The predicates of the two sides are combined
+  r = @rule f(~x::Number) --> g(~x::Integer)
+  @test r(:(f(2))) == :(g(2))
+  @test isnothing(r(:(f(1.5))))
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) --> g(~x::String)))
+  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x, ~y) --> g(~x::Int, ~x::_iseven)))
+end
+
+@testset "A pattern variable is a slot or a segment wherever it is written" begin
+  for rule in (
+    :(@rule f(~~x) --> g(~x)),
+    :(@rule f(~x) --> g(~x...)),
+    :(@rule f(~~x) == g(~x)),
+    :(@rule f(~x) != g(~~x)),
+    :(@rule f(~~x, h(~x)) --> 0),
+    :(@rule f(~~x, ~x) => 0),
+  )
+    @test_throws ArgumentError macroexpand(@__MODULE__, rule)
+  end
+  # The error tells how to use the terms of a segment as one argument
+  err = try
+    macroexpand(@__MODULE__, :(@rule f(~~x) --> g(~x)))
+  catch e
+    e
+  end
+  @test err isa ArgumentError && occursin("[~~x]", err.msg)
+  r = @rule f(~~x) --> g([~~x])
+  @test r(:(f(a, b))) == :(g([a, b]))
+  @test inv(r)(:(g([a, b]))) == :(f(a, b))
+  @test saturate_and_compare([r], :(f(a, b)), :(g([a, b]))) == (:saturated, true)
+  @test saturate_and_compare([inv(r)], :(g([a, b])), :(f(a, b))) == (:saturated, true)
+  # `~x...` and `~~x` are the same segment
+  r = @rule f(~x...) --> g(~~x)
+  @test r(:(f(a, b))) == :(g(a, b))
+  @test inv(r)(:(g(a, b))) == :(f(a, b))
 end
 
 _two_items(v::AbstractVector) = length(v) == 2

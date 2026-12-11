@@ -276,8 +276,8 @@ directly (without using `~`).  To declare slots for several rules at once, see
 the `@slots` macro.
 
 If an expression matches LHS entirely, then it is rewritten to the pattern in
-the RHS , whose local scope includes the slot matches as variables. Segment
-(`~x`) and slot variables (`~~x`) on the RHS will substitute the result of the
+the RHS , whose local scope includes the slot matches as variables. Slot
+(`~x`) and segment variables (`~~x`) on the RHS will substitute the result of the
 matches found for these variables in the LHS.
 
 **Rule operators**:
@@ -392,7 +392,8 @@ Note that this is syntactic sugar and that it is the same as
 `@rule ~x => f(~x) ? ~x : nothing`.
 
 **Compatibility**:
-Segment variables may still be written as (`~~x`), and slot (`~x`) and segment (`~x...` or `~~x`) syntaxes on the RHS will still substitute the result of the matches.
+Segment variables may still be written as (`~~x`), and on the RHS of a dynamic rule (`=>`) slot (`~x`) and segment (`~x...` or `~~x`) syntaxes will still substitute the result of the matches.
+In the patterns of a rule, a variable is a slot or a segment wherever it is written, and has the predicates written on any of its occurrences, on both sides of `-->`, `==` and `!=` rules.
 See also: [`@capture`](@ref), [`@slots`](@ref)
 """
 macro rule(args...)
@@ -452,12 +453,12 @@ macro rule(args...)
     end
     setdebrujin!(rhs_pat, pvars)
     rhs_original = r
-    match_right = op != :(-->) || issubset(ppvars, patvars(rhs_pat))
-    # A pattern variable has one predicate, wherever it is written.
-    match_right ? Patterns.unify_predicates!(lhs, rhs_pat) : Patterns.unify_predicates!(lhs)
+    # A pattern variable has one kind and one predicate, wherever it is written.
+    Patterns.unify_patvars!(lhs, rhs_pat)
     Patterns.index_constants!(rhs_pat, constants)
+    match_right = op != :(-->) || issubset(ppvars, patvars(rhs_pat))
   end
-  op == :(=>) && Patterns.unify_predicates!(lhs)
+  op == :(=>) && Patterns.unify_patvars!(lhs)
 
   setdebrujin!(lhs, pvars)
   Patterns.index_constants!(lhs, constants)
@@ -596,7 +597,7 @@ macro capture(args...)
   end
 
   setdebrujin!(lhs, pvars)
-  Patterns.unify_predicates!(lhs)
+  Patterns.unify_patvars!(lhs)
 
   matcher_left_expr = match_compile(lhs, pvars)
 
