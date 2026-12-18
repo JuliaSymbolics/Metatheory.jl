@@ -7,6 +7,10 @@ _positive(x) = x isa Real && x > 0
 # A predicate for e-graphs: the e-class has an even integer
 _has_even(g, eclass) = any(n -> !v_isexpr(n) && (v = get_constant(g, v_head(n)); v isa Integer && iseven(v)), eclass.nodes)
 _two_items(v::AbstractVector) = length(v) == 2
+# An operation that is a callable object, not a `Function`
+struct CallableOp end
+(::CallableOp)(x) = x
+const callable_op = CallableOp()
 
 # A predicate that uses, while it is being checked, the rule it belongs to
 const REENTRANT_RULE = Ref{Any}()
@@ -146,6 +150,12 @@ end
   r = @rule f(~x, ~y) --> g(~y, ~x)
   @test inv(r)(:(g(b, a))) == :(f(a, b))
   @test saturate_and_compare([inv(r)], :(g(b, a)), :(f(a, b))) == (:saturated, true)
+
+  # An operation bound to a callable object that is not a `Function`
+  r = @rule f(~x) --> callable_op(~x)
+  @test r(:(f(a))) == :(callable_op(a))
+  @test inv(r)(:(callable_op(a))) == :(f(a))
+  @test saturate_and_compare([inv(r)], :(callable_op(a)), :(f(a))) == (:saturated, true)
 
   # The inverse builds the literals of the left-hand side
   r = @rule f(~x, 0) --> g(~x)
