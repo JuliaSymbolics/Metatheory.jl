@@ -2,7 +2,8 @@ module Rules
 
 using TermInterface
 using Metatheory.Patterns
-using Metatheory.Patterns: to_expr
+using Metatheory.Patterns: to_expr, renumbered, same_rule_pattern, hash_rule_pattern, is_segment_patvar
+using Metatheory: RuleError, NotInvertibleError
 
 export RewriteRule,
   DirectedRule,
@@ -11,6 +12,7 @@ export RewriteRule,
   DynamicRule,
   -->,
   is_bidirectional,
+  isinvertible,
   Theory,
   direct,
   direct_left_to_right,
@@ -68,6 +70,17 @@ Base.@kwdef struct RewriteRule{Op<:Function}
   ematcher_right!::Union{Nothing,Function} = nothing
   matcher_left::Function
   matcher_right::Union{Nothing,Function} = nothing
+  """
+  The two sides of the rule read from right to left: `inverse_left` is `right`
+  and `inverse_right` is `left`, with the pattern variables numbered by their
+  first occurrence in `right`. `ematcher_right!` and `matcher_right` match
+  `inverse_left`, and a match of `ematcher_right!` instantiates
+  `inverse_right`. `inv` swaps them with `left` and `right`, so the inverse of a
+  rule is numbered as if it were written swapped. Empty when the right-hand side
+  is not matched.
+  """
+  inverse_left::Pat = pat_empty()
+  inverse_right::Pat = pat_empty()
   lhs_original = nothing
   rhs_original = nothing
   "true when any patvar in this rule is a segment variable (~~x)"
@@ -79,6 +92,8 @@ Base.@kwdef struct RewriteRule{Op<:Function}
   An e-graph resolves them to its own constant ids once per saturation.
   """
   constants::Vector{Any} = Any[]
+  "The line that defines the rule, if it is known."
+  source::Union{Nothing,LineNumberNode} = nothing
 end
 
 function --> end
@@ -91,18 +106,69 @@ const DynamicRule = RewriteRule{typeof(|>)}
 
 is_bidirectional(r::RewriteRule) = r.op in (==, !=)
 
-# TODO equivalence up-to debruijn index
-Base.:(==)(a::RewriteRule, b::RewriteRule) = a.op == b.op && a.left == b.left && a.right == b.right
+"""
+    isinvertible(r::RewriteRule)::Bool
 
-function Base.show(io::IO, r::RewriteRule)
+Whether `inv(r)` is a rule. `==` and `!=` rules are invertible. A `-->` rule is
+invertible when its right-hand side can be matched: every pattern variable of
+its left-hand side appears on it, and it is a term, not a segment variable. A
+dynamic rule (`=>`) is not invertible.
+"""
+isinvertible(r::RewriteRule) = !isnothing(r.matcher_right)
+
+"""
+    inversion_problem(left::Pat, right::Pat)::Union{Nothing,String}
+
+Why a rule with sides `left` and `right` cannot be inverted, or `nothing` if it
+can. `@rule` compiles the matchers of the right-hand side only when it can.
+"""
+function inversion_problem(left::Pat, right::Pat)::Union{Nothing,String}
+  if right.type === PAT_SEGMENT
+    return "its right-hand side is the segment variable `~~$(right.name)`, which matches a sequence of terms, not a term"
+  end
+  unbound = setdiff(patvars(left), patvars(right))
+  isempty(unbound) ||
+    return "pattern variable(s) $(join(unbound, ", ")) of its left-hand side do not appear on its right-hand side: the inverse could not build them"
+  nothing
+end
+
+"""
+Two rules are equal when they have the same operator and the same sides, up to
+the names of their pattern variables: a variable is compared by its de Bruijn
+index, the position of its first occurrence. Its kind and predicates must be the
+same. The inverse of a rule is equal to the rule written swapped. The name of a
+rule is not compared. The variables of a dynamic rule (`=>`) are compared by
+name, as the code on its right-hand side uses them, and that code with `==`.
+"""
+function Base.:(==)(a::RewriteRule, b::RewriteRule)
+  a.op === b.op || return false
+  by_name = a.op === (|>)
+  same_rule_pattern(a.left, b.left, by_name) || return false
+  by_name ? a.rhs_original == b.rhs_original : same_rule_pattern(a.right, b.right, false)
+end
+
+function Base.hash(r::RewriteRule, h::UInt)
+  by_name = r.op === (|>)
+  h = hash_rule_pattern(r.left, by_name, hash(r.op, h))
+  by_name ? hash(r.rhs_original, h) : hash_rule_pattern(r.right, false, h)
+end
+
+function show_rule(io::IO, r::RewriteRule)
   is_dynamic = r.op == (|>)
   print(io, r.left)
   print(io, " ")
   print(io, is_dynamic ? :(=>) : String(nameof(r.op)))
   print(io, " ")
   print(io, is_dynamic ? r.rhs_original : r.right)
+end
+
+function Base.show(io::IO, r::RewriteRule)
+  show_rule(io, r)
   isempty(r.name) || print(io, "\t#= $(r.name) =#")
 end
+
+# A `RuleError` about rule `r`
+(::Type{E})(r::RewriteRule, msg::AbstractString) where {E<:RuleError} = E(sprint(show_rule, r), r.source, msg)
 
 
 (r::DirectedRule)(term) = r.matcher_left(term, (bindings...) -> instantiate(term, r.right, bindings))
@@ -170,38 +236,43 @@ function instantiate(left::Expr, pat::Pat, bindings)
 end
 
 """
-Inverts the direction of a rewrite rule, swapping the LHS and the RHS.
+    inv(r::RewriteRule)
 
-A rule can be inverted only if every pattern variable of its left-hand side
-appears on its right-hand side: otherwise it is an `ArgumentError`.
+The rule `r` with its sides swapped, numbered and compiled as if it were
+written swapped: `inv(@rule f(~x, ~y) --> g(~y, ~x)) == @rule g(~y, ~x) --> f(~x, ~y)`,
+and `inv(inv(r)) == r`. Throws a [`NotInvertibleError`](@ref) unless
+[`isinvertible(r)`](@ref isinvertible).
 """
 function Base.inv(r::RewriteRule)
-  unbound = setdiff(patvars(r.left), patvars(r.right))
-  isempty(unbound) || throw(
-    ArgumentError(
-      "cannot invert rule `$r`: pattern variable(s) $(join(unbound, ", ")) on its left-hand side do not appear on its right-hand side.",
-    ),
-  )
+  if !isinvertible(r)
+    msg = r.op === (|>) ? "a dynamic rule (`=>`) has code on its right-hand side, not a pattern to match" :
+      something(inversion_problem(r.left, r.right), "its right-hand side has no matcher")
+    throw(NotInvertibleError(r, msg))
+  end
+  left = r.inverse_left
+  pvars = patvars(left)
+  segment_patvars = BitVector([is_segment_patvar(left, name) for name in pvars])
   RewriteRule(
     name = r.name,
     op = r.op,
-    left = r.right,
-    right = r.left,
+    left = left,
+    right = r.inverse_right,
     right_fun = r.right_fun,
-    patvars = r.patvars,
+    patvars = pvars,
     ematcher_left! = r.ematcher_right!,
     ematcher_right! = r.ematcher_left!,
     matcher_left = r.matcher_right,
     matcher_right = r.matcher_left,
+    inverse_left = r.left,
+    inverse_right = r.right,
     lhs_original = r.rhs_original,
     rhs_original = r.lhs_original,
     has_segments = r.has_segments,
-    segment_patvars = r.segment_patvars,
+    segment_patvars = segment_patvars,
     constants = r.constants,
+    source = r.source,
   )
 end
-
-Base.inv(r::DynamicRule) = error("Can not invert a dynamic rule.")
 
 """
 Turns an EqualityRule into a DirectedRule. For example,
@@ -222,11 +293,14 @@ function direct(r::EqualityRule)
     ematcher_right! = r.ematcher_right!,
     matcher_left = r.matcher_left,
     matcher_right = r.matcher_right,
+    inverse_left = r.inverse_left,
+    inverse_right = r.inverse_right,
     lhs_original = r.lhs_original,
     rhs_original = r.rhs_original,
     has_segments = r.has_segments,
     segment_patvars = r.segment_patvars,
     constants = r.constants,
+    source = r.source,
   )
 end
 

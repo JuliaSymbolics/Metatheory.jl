@@ -169,15 +169,22 @@ end
   @test all(==(expected), sizes)
 end
 
-@testset "Rules with a pattern variable as an operation are rejected before the e-graph changes" begin
+@testset "Rules that e-graphs cannot use are rejected before the e-graph changes" begin
   # They work in classical rewriting, not in e-graphs. Without the check, the
   # first one only fails once the first rule has added f(k(a)), and the second
   # one when it is applied.
   for r in ((@rule f((~op)(~x)) --> ~x), (@rule h(~x, ~op) --> (~op)(~x)))
     g = EGraph(:(h(a, b)))
     n_ids, n_classes = length(g.uf), length(g.classes)
-    @test_throws ArgumentError saturate!(g, [@rule(h(~x, ~y) --> f(k(~x))), r])
+    @test_throws UnsupportedRuleError saturate!(g, [@rule(h(~x, ~y) --> f(k(~x))), r])
     @test (length(g.uf), length(g.classes)) == (n_ids, n_classes)
-    @test_throws ArgumentError Metatheory.EGraphs.ematch(g, r, g.root)
+    @test_throws UnsupportedRuleError Metatheory.EGraphs.ematch(g, r, g.root)
   end
+  # A segment variable as the right-hand side builds a sequence of terms, not an e-class
+  r = @rule f(~~xs) --> ~~xs
+  @test r(:(f(a, b))) == [:a, :b]
+  g = EGraph(:(h(f(a, b))))
+  n_classes = length(g.classes)
+  @test_throws UnsupportedRuleError saturate!(g, [@rule(h(~x) --> k(~x)), r])
+  @test length(g.classes) == n_classes
 end

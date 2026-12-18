@@ -1,5 +1,14 @@
 # API Documentation
 
+## Errors
+
+```@docs
+RuleError
+InvalidRuleError
+NotInvertibleError
+UnsupportedRuleError
+```
+
 ## Syntax
 
 ```@autodocs

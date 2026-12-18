@@ -1,6 +1,6 @@
 module Patterns
 
-using Metatheory: alwaystrue, maybe_quote_operation, same_constant
+using Metatheory: alwaystrue, maybe_quote_operation, same_constant, InvalidRuleError
 using TermInterface
 
 import Metatheory: to_expr
@@ -135,6 +135,78 @@ patvars(p::Pat) = unique!(patvars!(p, Symbol[]))
 
 
 
+"""
+    renumbered(p::Pat, pvars::Vector{Symbol})::Pat
+
+A copy of `p` in which every pattern variable has its position in `pvars` as
+de Bruijn index. The copy shares its ground terms, constants and predicates
+with `p`.
+"""
+function renumbered(p::Pat, pvars::Vector{Symbol})::Pat
+  q = Pat(p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children, p.head_slot, p.name_slot)
+  if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
+    q.idx = findfirst(==(p.name), pvars)
+  elseif p.type === PAT_EXPR && !p.isground
+    if p.head isa Pat
+      q.head = renumbered(p.head, pvars)
+      # The name of a term whose operation is a pattern variable is that variable
+      p.name === p.head && (q.name = q.head)
+    end
+    q.children = Pat[renumbered(c, pvars) for c in p.children]
+  end
+  q
+end
+
+"""
+    same_rule_pattern(a::Pat, b::Pat, by_name::Bool)::Bool
+
+Whether `a` and `b`, the same side of two rules, are the same pattern. A pattern
+variable is compared by its de Bruijn index, the position of its first
+occurrence in its rule, so that renaming the variables of a rule does not change
+it; with `by_name`, by its name, which the code on the right-hand side of a
+dynamic rule refers to. It must have the same kind and the same predicates in
+both, predicate functions in any order.
+"""
+function same_rule_pattern(a::Pat, b::Pat, by_name::Bool)::Bool
+  a.type === b.type || return false
+  if a.type === PAT_LITERAL
+    same_constant(a.head, b.head)
+  elseif a.type === PAT_VARIABLE || a.type === PAT_SEGMENT
+    (by_name ? a.name === b.name : a.idx == b.idx) && same_predicate(a.predicate, b.predicate)
+  else
+    a.iscall === b.iscall && length(a.children) == length(b.children) || return false
+    if a.head isa Pat
+      b.head isa Pat && same_rule_pattern(a.head, b.head, by_name) || return false
+    else
+      isequal(a.head, b.head) && isequal(a.name, b.name) || return false
+    end
+    all(i -> same_rule_pattern(a.children[i], b.children[i], by_name), eachindex(a.children))
+  end
+end
+
+same_predicate(a::Function, b::Function) = a === b || issetequal(predicate_functions(a), predicate_functions(b))
+
+"""
+    hash_rule_pattern(p::Pat, by_name::Bool, h::UInt)::UInt
+
+A hash of `p` consistent with [`same_rule_pattern`](@ref). Predicates are left out.
+"""
+function hash_rule_pattern(p::Pat, by_name::Bool, h::UInt)::UInt
+  h = hash(p.type, h)
+  if p.type === PAT_LITERAL
+    hash(p.head, hash(typeof(p.head), h))
+  elseif p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
+    by_name ? hash(p.name, h) : hash(p.idx, h)
+  else
+    h = hash(p.iscall, h)
+    h = p.head isa Pat ? hash_rule_pattern(p.head, by_name, h) : hash(p.name, hash(p.head, h))
+    for child in p.children
+      h = hash_rule_pattern(child, by_name, h)
+    end
+    h
+  end
+end
+
 function setdebrujin!(p::Pat, pvars::Vector{Symbol})
   if p.type === PAT_EXPR
     p.head isa Pat && setdebrujin!(p.head, pvars)
@@ -185,7 +257,7 @@ for equality, so all its occurrences, in all of `patterns`, must agree:
 
 - A variable is a slot (`~x`) or a segment (`~~x`, `~x...`) wherever it is
   written: a slot matches one term and a segment a sequence of terms, so writing
-  a variable both ways is an `ArgumentError`.
+  a variable both ways is an [`InvalidRuleError`](@ref).
 - Every occurrence gets the predicates written on any of them: they must all
   hold. Two type predicates are combined by intersecting the types, two
   predicate functions by [`AllPredicates`](@ref). A type and a function on the
@@ -210,7 +282,7 @@ end
 function collect_patvars!(kinds::Dict{Symbol,PatternType}, predicates::Dict{Symbol,Function}, p::Pat)
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
     get!(kinds, p.name, p.type) === p.type || throw(
-      ArgumentError(
+      InvalidRuleError(
         "pattern variable `$(p.name)` is written both as a slot, `~$(p.name)`, and as a segment, `~~$(p.name)`: \
          a slot matches one term and a segment a sequence of terms, write it one way. \
          To use the terms of the segment as one argument, wrap them in a term, as in `[~~$(p.name)]`: \
@@ -264,12 +336,12 @@ function both_predicates(name::Symbol, a::Function, b::Function)
   a === b && return a
   if a isa TypePredicate && b isa TypePredicate
     type = typeintersect(a.x, b.x)
-    type === Union{} && throw(ArgumentError("pattern variable `$name` has the types `$(a.x)` and `$(b.x)`, \
+    type === Union{} && throw(InvalidRuleError("pattern variable `$name` has the types `$(a.x)` and `$(b.x)`, \
                                              which have no value in common: the rule could never match."))
     return Base.Fix2(isa, type)
   end
   if a isa TypePredicate || b isa TypePredicate
-    throw(ArgumentError("pattern variable `$name` has a type, `$(predicate_name(a isa TypePredicate ? a : b))`, \
+    throw(InvalidRuleError("pattern variable `$name` has a type, `$(predicate_name(a isa TypePredicate ? a : b))`, \
                          and a predicate function, `$(predicate_name(a isa TypePredicate ? b : a))`. \
                          In e-graphs a variable with a type is bound to a literal of the type, \
                          and one with a function to an e-class: use one of them."))

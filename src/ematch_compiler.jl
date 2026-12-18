@@ -265,7 +265,7 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
 
   if p.head isa Pat
     # Unreachable from `saturate!` and `EGraphs.ematch`, which reject the rule first
-    push!(state.program, :(throw(ArgumentError($(variable_operation_message(p)))); return 0))
+    push!(state.program, :(throw($(UnsupportedRuleError)($(variable_operation_message(p)))); return 0))
     return
   end
 

@@ -4,6 +4,9 @@ using Test
 _iseven(x) = x isa Integer && iseven(x)
 _isodd(x) = x isa Integer && isodd(x)
 _positive(x) = x isa Real && x > 0
+# A predicate for e-graphs: the e-class has an even integer
+_has_even(g, eclass) = any(n -> !v_isexpr(n) && (v = get_constant(g, v_head(n)); v isa Integer && iseven(v)), eclass.nodes)
+_two_items(v::AbstractVector) = length(v) == 2
 
 # A predicate that uses, while it is being checked, the rule it belongs to
 const REENTRANT_RULE = Ref{Any}()
@@ -91,9 +94,26 @@ end
   @test saturate_and_compare([inv(p)], :(g(1.5, b)), :(1.5 + b)) == (:saturated, false)
 
   # The inverse would have an unbound pattern variable
-  @test_throws ArgumentError inv(@rule f(~x, ~y) --> g(~x))
+  dropping = @rule f(~x, ~y) --> g(~x); line = @__LINE__
+  @test !isinvertible(dropping)
+  err = try
+    inv(dropping)
+  catch e
+    e
+  end
+  @test err isa NotInvertibleError
+  @test err.rule == "f(~x, ~y) --> g(~x)" && err.source.line == line
+  @test occursin("y", err.msg)
+  @test occursin("f(~x, ~y) --> g(~x)` at $(@__FILE__):$line", sprint(showerror, err))
   # A dynamic rule has no right-hand side to match
-  @test_throws ErrorException inv(@rule f(~x) => g(~x))
+  @test !isinvertible(@rule f(~x) => g(~x))
+  @test_throws NotInvertibleError inv(@rule f(~x) => g(~x))
+  # A segment variable as the right-hand side builds a sequence of terms
+  splicing = @rule f(~~xs) --> ~~xs
+  @test splicing(:(f(a, b))) == [:a, :b]
+  @test !isinvertible(splicing)
+  @test_throws NotInvertibleError inv(splicing)
+  @test isinvertible(@rule f(~x) --> g(~x)) && isinvertible(@rule f(~x) == g(~x)) && isinvertible(@rule f(~x) != g(~x))
 
   eq = @rule f(~x) == g(~x)
   @test saturate_and_compare([inv(eq)], :(f(a)), :(g(a))) == (:saturated, true)
@@ -113,6 +133,77 @@ end
   s = @rule f(~x, ~~xs) --> g(~~xs, h(~x))
   @test inv(s)(:(g(a, b, h(c)))) == :(f(c, a, b))
   @test saturate_and_compare([inv(s)], :(g(a, b, h(c))), :(f(c, a, b))) == (:saturated, true)
+
+  # A variable written twice on the right-hand side: the inverse only matches
+  # two equal arguments
+  r = @rule f(~x) --> g(~x, ~x)
+  @test isnothing(inv(r)(:(g(a, b))))
+  @test inv(r)(:(g(a, a))) == :(f(a))
+  @test saturate_and_compare([inv(r)], :(g(a, b)), :(f(a))) == (:saturated, false)
+  @test saturate_and_compare([inv(r)], :(g(a, a)), :(f(a))) == (:saturated, true)
+
+  # The variables are in another order on the right-hand side
+  r = @rule f(~x, ~y) --> g(~y, ~x)
+  @test inv(r)(:(g(b, a))) == :(f(a, b))
+  @test saturate_and_compare([inv(r)], :(g(b, a)), :(f(a, b))) == (:saturated, true)
+
+  # The inverse builds the literals of the left-hand side
+  r = @rule f(~x, 0) --> g(~x)
+  @test inv(r)(:(g(a))) == :(f(a, 0))
+  @test saturate_and_compare([inv(r)], :(g(a)), :(f(a, 0))) == (:saturated, true)
+
+  # Inverted rules with other rules: the inverted equality is not the first rule
+  t = @theory a b begin
+    a + b --> b + a
+    a * 1 --> a
+    f(a) == g(a)
+  end
+  @test saturate_and_compare([inv(t[1]), t[2], inv(t[3])], :(f(x * 1)), :(g(x))) == (:saturated, true)
+
+  # An equality whose sides have their variables in another order, matched
+  # from either side
+  eq = @rule f(~x, ~~ys, k(~z::Int)) == g(~z, h(~~ys), ~x)
+  @test saturate_and_compare([eq], :(f(a, b, c, k(1))), :(g(1, h(b, c), a))) == (:saturated, true)
+  @test saturate_and_compare([eq], :(g(1, h(b, c), a)), :(f(a, b, c, k(1)))) == (:saturated, true)
+  @test saturate_and_compare([eq], :(g(z, h(b, c), a)), :(f(a, b, c, k(z)))) == (:saturated, false)
+  @test saturate_and_compare([inv(eq)], :(g(1, h(b, c), a)), :(f(a, b, c, k(1)))) == (:saturated, true)
+  @test inv(direct(eq))(:(g(1, h(b, c), a))) == :(f(a, b, c, k(1)))
+  neq = @rule f(~x, ~y) != g(~y, ~x)
+  @test first(saturate_and_compare([neq, @rule(g(~y, ~x) --> f(~x, ~y))], :(g(b, a)), :(f(a, b)))) == :contradiction
+end
+
+@testset "Rule equality" begin
+  # The names of the pattern variables do not matter, their order does
+  @test (@rule f(~x, ~y) --> g(~x)) == (@rule f(~a, ~b) --> g(~a))
+  @test hash(@rule f(~x, ~y) --> g(~x)) == hash(@rule f(~a, ~b) --> g(~a))
+  @test (@rule f(~x, ~y) --> g(~x)) != (@rule f(~x, ~y) --> g(~y))
+  @test length(unique([(@rule f(~x) --> g(~x)), (@rule f(~y) --> g(~y))])) == 1
+
+  # The inverse of a rule is the rule written swapped
+  for (r, swapped) in (
+    ((@rule f(~x, ~y) --> g(~y, ~x)), (@rule g(~y, ~x) --> f(~x, ~y))),
+    ((@rule f(~x, ~~ys) == g(h(~~ys), ~x)), (@rule g(h(~~ys), ~x) == f(~x, ~~ys))),
+    ((@rule f(~x::Int, ~y) != g(~y, ~x)), (@rule g(~y, ~x::Int) != f(~x, ~y))),
+  )
+    @test inv(r) == swapped
+    @test hash(inv(r)) == hash(swapped)
+    @test inv(inv(r)) == r
+    @test inv(r) == eval(:(@rule $(Meta.parse(repr(inv(r))))))
+  end
+
+  # The sides of an equality are ordered
+  @test (@rule f(~x) == g(~x)) != (@rule g(~x) == f(~x))
+  @test (@rule f(~x) == g(~x)) != (@rule f(~x) --> g(~x))
+
+  # Predicates are compared, predicate functions in any order
+  @test (@rule f(~x::Int) --> g(~x)) != (@rule f(~x) --> g(~x))
+  @test (@rule f(~x::_iseven, ~x::_positive) --> 0) == (@rule f(~x::_positive, ~x::_iseven) --> 0)
+  @test hash(@rule f(~x::_iseven, ~x::_positive) --> 0) == hash(@rule f(~x::_positive, ~x::_iseven) --> 0)
+
+  # The code of a dynamic rule uses the names of the variables
+  @test (@rule f(~x) => 1) != (@rule f(~x) => 2)
+  @test (@rule f(~x) => x) != (@rule f(~y) => y)
+  @test (@rule f(~x) => x + 1) == (@rule f(~x) => x + 1)
 end
 
 @testset "Theory-level predicates" begin
@@ -167,10 +258,10 @@ end
   @test isnothing(r(:(3 + 3)))
 
   # A type and a function are rejected
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule ~x::_iseven + ~x::Int --> 0))
   # Two types with no value in common are rejected: the rule could never match
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule h(~x::Int, ~x::String) --> 0))
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) == g(~x::String)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule h(~x::Int, ~x::String) --> 0))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x::Int) == g(~x::String)))
 end
 
 @testset "Predicates on the right-hand side of a --> rule" begin
@@ -191,8 +282,22 @@ end
   r = @rule f(~x::Number) --> g(~x::Integer)
   @test r(:(f(2))) == :(g(2))
   @test isnothing(r(:(f(1.5))))
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x::Int) --> g(~x::String)))
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x, ~y) --> g(~x::Int, ~x::_iseven)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x::Int) --> g(~x::String)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x, ~y) --> g(~x::Int, ~x::_iseven)))
+
+  # In e-graphs, a predicate function on the right-hand side gets the e-graph
+  # and the e-class
+  r = @rule f(~x) --> g(~x::_has_even)
+  @test saturate_and_compare([r], :(f(2)), :(g(2))) == (:saturated, true)
+  @test saturate_and_compare([r], :(f(3)), :(g(3))) == (:saturated, false)
+  @test saturate_and_compare([inv(r)], :(g(2)), :(f(2))) == (:saturated, true)
+  @test saturate_and_compare([inv(r)], :(g(3)), :(f(3))) == (:saturated, false)
+  # One for classical rewriting is rejected before the e-graph changes
+  for r in ((@rule f(~x) --> g(~x::_iseven)), (@rule f(~x::_iseven) == g(~x)), (@rule f(~~xs::_two_items) --> g(~~xs)))
+    g = EGraph(:(f(2)))
+    @test_throws UnsupportedRuleError saturate!(g, [r])
+    @test length(g.classes) == 2
+  end
 end
 
 @testset "A pattern variable is a slot or a segment wherever it is written" begin
@@ -204,7 +309,7 @@ end
     :(@rule f(~~x, h(~x)) --> 0),
     :(@rule f(~~x, ~x) => 0),
   )
-    @test_throws ArgumentError macroexpand(@__MODULE__, rule)
+    @test_throws InvalidRuleError macroexpand(@__MODULE__, rule)
   end
   # The error tells how to use the terms of a segment as one argument
   err = try
@@ -212,7 +317,12 @@ end
   catch e
     e
   end
-  @test err isa ArgumentError && occursin("[~~x]", err.msg)
+  @test err isa InvalidRuleError && occursin("[~~x]", err.msg)
+  @test err.rule == "f(~(~x)) --> g(~x)" && err.source isa LineNumberNode
+  # A segment variable can not be what is matched
+  for rule in (:(@rule ~~xs --> g(~~xs)), :(@rule ~xs... => 0), :(@rule f(~~xs) == ~~xs), :(@capture x ~~xs))
+    @test_throws InvalidRuleError macroexpand(@__MODULE__, rule)
+  end
   r = @rule f(~~x) --> g([~~x])
   @test r(:(f(a, b))) == :(g([a, b]))
   @test inv(r)(:(g([a, b]))) == :(f(a, b))
@@ -223,8 +333,6 @@ end
   @test r(:(f(a, b))) == :(g(a, b))
   @test inv(r)(:(g(a, b))) == :(f(a, b))
 end
-
-_two_items(v::AbstractVector) = length(v) == 2
 
 @testset "Predicates of segment variables" begin
   # A function gets the vector of the arguments bound to the segment
@@ -242,8 +350,10 @@ end
 
 @testset "Unbound pattern variables on the right-hand side" begin
   # https://github.com/JuliaSymbolics/Metatheory.jl/issues/266
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule a 0 --> a - a))
-  @test_throws ArgumentError macroexpand(@__MODULE__, :(@rule f(~x) --> g(~y)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule a 0 --> a - a))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x) --> g(~y)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x) == g(~y)))
+  @test_throws InvalidRuleError macroexpand(@__MODULE__, :(@rule f(~x, ~y) != g(~x)))
   # The symbol `a`, not a pattern variable
   g = EGraph{Expr}(0)
   saturate!(g, [@rule 0 --> :a - :a])

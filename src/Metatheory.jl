@@ -37,6 +37,9 @@ Base.@inline same_constant(a, b) = typeof(a) === typeof(b) && isequal(a, b)
 
 include("docstrings.jl")
 
+include("errors.jl")
+export RuleError, InvalidRuleError, NotInvertibleError, UnsupportedRuleError
+
 include("vecexpr.jl")
 @reexport using .VecExprModule
 
