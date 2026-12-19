@@ -3,7 +3,7 @@ module Rules
 using TermInterface
 using Metatheory.Patterns
 using Metatheory.Patterns: to_expr, renumbered, same_rule_pattern, hash_rule_pattern, is_segment_patvar
-using Metatheory: RuleError, NotInvertibleError
+import Metatheory: NotInvertibleError, UnsupportedRuleError
 
 export RewriteRule,
   DirectedRule,
@@ -144,15 +144,14 @@ can capture values and refer to globals, so its function is compared with
 `===`: two dynamic rules are equal when they come from the same `@rule` with
 the same captured values.
 """
-function Base.:(==)(a::RewriteRule, b::RewriteRule)
-  a.op === b.op && same_rule_pattern(a.left, b.left) || return false
-  a.op === (|>) ? a.right_fun === b.right_fun : same_rule_pattern(a.right, b.right)
-end
+Base.:(==)(a::RewriteRule{Op}, b::RewriteRule{Op}) where {Op<:Function} =
+  same_rule_pattern(a.left, b.left) && same_rule_pattern(a.right, b.right)
+Base.:(==)(a::DynamicRule, b::DynamicRule) = same_rule_pattern(a.left, b.left) && a.right_fun === b.right_fun
+# Rules with different operators
+Base.:(==)(::RewriteRule, ::RewriteRule) = false
 
-function Base.hash(r::RewriteRule, h::UInt)
-  h = hash_rule_pattern(r.left, hash(r.op, h))
-  r.op === (|>) ? hash(r.right_fun, h) : hash_rule_pattern(r.right, h)
-end
+Base.hash(r::RewriteRule, h::UInt) = hash_rule_pattern(r.right, hash_rule_pattern(r.left, hash(r.op, h)))
+Base.hash(r::DynamicRule, h::UInt) = hash(r.right_fun, hash_rule_pattern(r.left, hash(r.op, h)))
 
 function show_rule(io::IO, r::RewriteRule)
   is_dynamic = r.op == (|>)
@@ -168,8 +167,8 @@ function Base.show(io::IO, r::RewriteRule)
   isempty(r.name) || print(io, "\t#= $(r.name) =#")
 end
 
-# A `RuleError` about rule `r`
-(::Type{E})(r::RewriteRule, msg::AbstractString) where {E<:RuleError} = E(sprint(show_rule, r), r.source, msg)
+NotInvertibleError(r::RewriteRule, msg::AbstractString) = NotInvertibleError(sprint(show_rule, r), r.source, msg)
+UnsupportedRuleError(r::RewriteRule, msg::AbstractString) = UnsupportedRuleError(sprint(show_rule, r), r.source, msg)
 
 
 (r::DirectedRule)(term) = r.matcher_left(term, (bindings...) -> instantiate(term, r.right, bindings))
@@ -245,11 +244,8 @@ and `inv(inv(r)) == r`. Throw a [`NotInvertibleError`](@ref) unless
 [`isinvertible(r)`](@ref isinvertible).
 """
 function Base.inv(r::RewriteRule)
-  if !isinvertible(r)
-    msg = r.op === (|>) ? "a dynamic rule (`=>`) has code on its right-hand side, not a pattern to match" :
-      something(inversion_problem(r.left, r.right), "its right-hand side has no matcher")
-    throw(NotInvertibleError(r, msg))
-  end
+  isinvertible(r) ||
+    throw(NotInvertibleError(r, something(inversion_problem(r.left, r.right), "its right-hand side has no matcher")))
   left = r.inverse_left
   pvars = patvars(left)
   segment_patvars = BitVector([is_segment_patvar(left, name) for name in pvars])
@@ -274,6 +270,9 @@ function Base.inv(r::RewriteRule)
     source = r.source,
   )
 end
+
+Base.inv(r::DynamicRule) =
+  throw(NotInvertibleError(r, "a dynamic rule (`=>`) has code on its right-hand side, not a pattern to match"))
 
 """
 Turns an EqualityRule into a DirectedRule. For example,
