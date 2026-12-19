@@ -10,6 +10,21 @@
                  (; run_id = "other"), (; status = "unproved"))
     @test isnothing(matched_ratio(a, merge(b, change)))
   end
+  for profile in ("fixed-2", "solve")
+    job = (; profile, case_id = "prop_logic/demorgan")
+    portable = (; digest = suite.digest, native = [], jobs = [job])
+    mt = (; only(expected(portable, "head", "head-sha", "run"))..., status = "ok", oracle = true, median_ns = 200.0)
+    rust = [(; key..., status = "ok", oracle = true, median_ns = ns)
+            for (key, ns) in zip(expected(portable, "rust", "suite-sha", "run"), (100.0, 300.0, 400.0))]
+    @test matched_ratio.(rust, Ref(mt)) == [0.5, 1.5, 2.0]
+    @test isnothing(matched_ratio(first(rust), merge(mt, (; status = "resource_limit", oracle = false))))
+    for change in ((; profile = "native"), (; suite_digest = "other"), (; timing_scope = "other"),
+                   (; case_id = "other"), (; run_id = "other"), (; oracle = false), (; status = "unproved"))
+      @test isnothing(matched_ratio(merge(first(rust), change), mt))
+    end
+    body = sprint(io -> table(io, [mt; rust], profile, true))
+    @test occursin("100.0 ns (0.50×) | 300.0 ns (1.50×) | 400.0 ns (2.00×)", body)
+  end
   mktempdir() do dir
     @test empty_output(dir) == realpath(dir)
     t = BenchmarkTools.Trial(BenchmarkTools.Parameters(evals = 1))

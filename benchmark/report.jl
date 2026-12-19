@@ -87,12 +87,16 @@ function collect_rows(dir, keys, failures)
 end
 
 valid(r) = r.status == "ok" && r.oracle === true && isfinite(r.median_ns) && r.median_ns > 0
-function matched_ratio(base, head)
-  valid(base) && valid(head) && base.role == "base" && head.role == "head" || return nothing
-  for field in (:suite_digest, :profile, :case_id, :engine_variant, :timing_scope, :run_id)
-    getproperty(base, field) == getproperty(head, field) || return nothing
+function matched_ratio(reference, head)
+  valid(reference) && valid(head) && head.role == "head" && head.engine_variant == "MT" || return nothing
+  base = reference.role == "base" && reference.engine_variant == "MT"
+  rust = reference.role == "rust" && reference.engine_variant in RUST_ENGINES &&
+         reference.timing_scope == "portable-warmed-call" && reference.profile in ("fixed-2", "solve")
+  base || rust || return nothing
+  for field in (:suite_digest, :profile, :case_id, :timing_scope, :run_id)
+    getproperty(reference, field) == getproperty(head, field) || return nothing
   end
-  base.median_ns / head.median_ns
+  reference.median_ns / head.median_ns
 end
 
 label(id) = occursin(r"^[A-Za-z0-9_/-]{1,100}\z", id) ? id : "invalid-id"
@@ -135,7 +139,8 @@ function table(io, rows, profile, candidate)
       append!(values, [valid(r) ? string(r.julia_allocs) : "—" for r in mt])
     else
       for engine in RUST_ENGINES
-        push!(values, cell(only(filter(r -> r.engine_variant == engine, group))))
+        r = only(r for r in group if r.engine_variant == engine)
+        push!(values, valid(r) ? "$(cell(r)) ($(ratio_cell(r, h)))" : cell(r))
       end
     end
     bad = unique(status_label(r) for r in group if !valid(r))
@@ -148,7 +153,8 @@ function render_report(io, report)
   println(io, "### Benchmark Results\n")
   println(io, "Base `$(shortsha(report.base))` · Head `$(shortsha(report.head))` · ", report.link)
   println(io, "\nWarm Julia calls, median per solve including RustCall. Prepared egglog excludes plan preparation. ",
-          "Base/head above 1 means faster on head. Allocations are Julia-only. ",
+          "Ratios divide MT base or the listed engine time by MT head time. Above 1× means MT head is faster. ",
+          "Allocations are Julia-only. ",
           "See the run artifact for samples, quartiles, stops and traces.")
   for section in report.sections
     candidate = section.name == "candidate"
