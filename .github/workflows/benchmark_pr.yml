@@ -2,106 +2,134 @@ name: Benchmark pull request
 
 on: [pull_request]
 
-permissions:
-  pull-requests: write
+concurrency:
+  group: benchmark-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
 
 jobs:
   Metatheory_vs_egg:
-    runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      JULIA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      JULIA_LOAD_PATH: '@:@stdlib'
+      CARGO_BUILD_JOBS: '3'
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      report: ${{ steps.comment.outputs.artifact-id }}
     steps:
-      - uses: dtolnay/rust-toolchain@stable
-        name: Setup rust toolchain
-
       - uses: actions/checkout@v4
-
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Verify event revisions
+        run: |
+          test "$(git -C base rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C head rev-parse HEAD)" = "$HEAD_SHA"
       - uses: julia-actions/setup-julia@v2
         with:
-          version: "1"
-
-      - name: Clone egg-benchmark repo
-        run: git clone https://github.com/nmheim/egg-benchmark.git egg-benchmark
-
-      - name: Instantiate julia benchmark dependencies
-        env:
-          JULIA_NUM_THREADS: 2
+          version: '1.13.5'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.julia/packages
+            ~/.julia/artifacts
+            ~/.cargo/registry
+          key: benchmark-deps-${{ runner.os }}-${{ runner.arch }}-julia-1.13.5-rust-1.100.0-${{ hashFiles('base/benchmark/Manifest.toml', 'base/benchmark/rust/Cargo.lock', 'head/benchmark/Manifest.toml', 'head/benchmark/rust/Cargo.lock') }}
+      - name: Measure both revisions and Rust engines
+        id: measure
         run: |
-          # Lightweight build step, as sometimes the runner runs out of memory.
-          # The project of egg-benchmark has no compat bounds: without one, the
-          # resolver picks AirspeedVelocity 0.0.1, which does not build on Julia 1.11+.
-          # Unlike `instantiate`, `compat` does not install the General registry.
-          julia --project=./egg-benchmark/scripts \
-            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.Registry.add(); Pkg.compat("AirspeedVelocity", "0.6"); Pkg.instantiate()'
-
-      - name: Add ~/.julia/bin to PATH
+          driver=base/benchmark/run.jl
+          if [[ ! -f $driver ]]; then driver=head/benchmark/run.jl; fi
+          julia --startup-file=no --history-file=no "$driver" base head results
+      - name: Test head benchmark contracts
+        if: ${{ !cancelled() && steps.measure.outcome != 'skipped' }}
         run: |
-          echo "$HOME/.julia/bin" >> $GITHUB_PATH
-
-      # `shell: bash` runs with `-o pipefail`: a failure before `tee` fails the step.
-      - name: Run egg benchmarks
-        shell: bash
+          julia --startup-file=no --project=head/benchmark -e 'using Pkg; Pkg.instantiate()'
+          cargo fetch --locked --manifest-path head/benchmark/rust/Cargo.toml
+          julia --startup-file=no --project=head/benchmark head/benchmark/test/runtests.jl
+      - name: Summarize even failed measurements
+        if: ${{ !cancelled() }}
         run: |
-          mkdir -p target
-          cd ./egg-benchmark
-          cargo bench 2>&1 | tee ../target/egg-log.txt
-          # cargo bench -- "basic_maths/simpl1"
-          cd ../
+          mkdir -p results
+          if [[ ! -s results/body.md ]]; then
+            printf "### Benchmark Results\n\nBase \`%s\` · Head \`%s\` · [Run](%s/%s/actions/runs/%s)\n\nBenchmark initialization failed. See run logs.\n" \
+              "${BASE_SHA:0:8}" "${HEAD_SHA:0:8}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > results/body.md
+          fi
+          cat results/body.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-results-${{ github.run_attempt }}
+          path: results/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        id: comment
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-comment-${{ github.run_attempt }}
+          path: results/body.md
+          if-no-files-found: error
 
-      # Both revisions run the benchmarks of the base revision. Without
-      # `--bench-on`, benchpkg takes them from the default branch, master.
-      - name: Run Metatheory benchmarks
-        shell: bash
-        run: |
-          mkdir -p results target/mt_results
-          benchpkg Metatheory \
-            --rev="${{github.event.pull_request.base.sha}},${{github.event.pull_request.head.sha}}" \
-            --bench-on="${{github.event.pull_request.base.sha}}" \
-            --url=${{ github.event.repository.clone_url }} \
-            --output-dir=results/ --tune \
-            2>&1 | tee target/mt_results/mt-log.txt
-
-      # - name: Create plots from benchmarks
-      #   run: |
-      #     mkdir -p plots
-      #     benchpkgplot Metatheory \
-      #       --rev="${{github.event.repository.default_branch}},${{github.event.pull_request.head.sha}}" \
-      #       --npart=10 --format=png --input-dir=results/ --output-dir=plots/
-
-      # - name: Upload plot as artifact
-      #   uses: actions/upload-artifact@v4
-      #   with:
-      #     name: plots
-      #     path: plots
-
-      - name: Create markdown table from benchmarks
-        run: |
-          julia --project=egg-benchmark/scripts egg-benchmark/scripts/load_results.jl \
-            -b ${{github.event.pull_request.head.sha}} -b "${{github.event.pull_request.base.sha}}" \
-            --mt-results=results/ \
-            --egg-results=egg-benchmark/target/criterion \
-            -o table.md
-          echo '### Benchmark Results' > body.md
-          echo '' >> body.md
-          echo '' >> body.md
-          cat table.md >> body.md
-          cat body.md >> "$GITHUB_STEP_SUMMARY"
-
-      # The token of a pull request from a fork cannot comment: the results are
-      # in the summary of the run.
-      - name: Find Comment
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: peter-evans/find-comment@v3
-        id: fcbenchmark
+  publish:
+    needs: Metatheory_vs_egg
+    if: >-
+      ${{ !cancelled() && needs.Metatheory_vs_egg.outputs.report != '' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: benchmark-comment-${{ github.run_attempt }}
+          path: comment
+      - uses: peter-evans/find-comment@v3
+        id: previous
         with:
           issue-number: ${{ github.event.pull_request.number }}
-          comment-author: "github-actions[bot]"
-          body-includes: Benchmark Results
-
-      - name: Comment on PR
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: peter-evans/create-or-update-comment@v4
+          comment-author: 'github-actions[bot]'
+          body-includes: '### Benchmark Results'
+      - uses: actions/github-script@v8
+        id: validate
         with:
-          comment-id: ${{ steps.fcbenchmark.outputs.comment-id }}
+          script: |
+            const fs = require('node:fs');
+            const path = 'comment/body.md';
+            const file = fs.lstatSync(path);
+            if (!file.isFile() || file.size > 60 * 1024) throw Error('Invalid report file');
+            const body = fs.readFileSync(path, 'utf8');
+            const pr = context.payload.pull_request;
+            const run = `${process.env.GITHUB_SERVER_URL}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const header = `### Benchmark Results\n\nBase \`${pr.base.sha.slice(0,8)}\` · Head \`${pr.head.sha.slice(0,8)}\` · [Run](${run})\n\n`;
+            if (!body.startsWith(header)) throw Error('Unexpected report identity');
+            // No other links, HTML, mentions, images, references or control characters.
+            const data = body.slice(header.length).replace('bootstrap: head suite', 'bootstrap');
+            if (!data.trim() || /[^a-zA-Z0-9_ /|.,()#`\nµ×—·-]/u.test(data) ||
+                /(?:[a-z0-9-]\.[a-z]|#\d|GH-\d)/i.test(data)) throw Error('Unsafe report');
+            const {data: live} = await github.rest.pulls.get({...context.repo, pull_number: pr.number});
+            return live.state === 'open' && live.base.sha === pr.base.sha && live.head.sha === pr.head.sha;
+      - uses: peter-evans/create-or-update-comment@v4
+        if: steps.validate.outputs.result == 'true'
+        with:
           issue-number: ${{ github.event.pull_request.number }}
-          body-path: body.md
+          comment-id: ${{ steps.previous.outputs.comment-id }}
+          body-path: comment/body.md
           edit-mode: replace

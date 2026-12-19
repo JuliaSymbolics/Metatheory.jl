@@ -1,0 +1,21 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+Metatheory = "e9d8d322-4543-424a-9be4-0cc815abe26c"
+Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+RustCall = "7ac5b1a4-9e37-4f0e-9aa3-3305a66bfb1c"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+Metatheory = {path = ".."}
+
+[compat]
+BenchmarkTools = "=1.8.0"
+JSON = "=1.13.4"
+RustCall = "=0.10.10"
+julia = "=1.13.5"

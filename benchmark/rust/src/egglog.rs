@@ -1,0 +1,312 @@
+use ::egglog::{
+    api::RawValues,
+    ast::{Action, Command, Expr},
+    EGraph, Error, Read, Term, TermDag, TermId, Value, Write,
+};
+use serde::Serialize;
+use serde_json::{json, Value as Json};
+use std::{collections::BTreeMap, hint::black_box, time::Instant};
+
+use crate::Request;
+
+const ROOT: &str = "BenchRoot";
+const GOAL: &str = "Bt";
+const SORT: &str = "T";
+
+#[derive(Serialize)]
+struct Priming {
+    before: usize,
+    after: usize,
+    matches: usize,
+    updated: bool,
+}
+
+pub(super) struct LogCase {
+    empty: EGraph,
+    seed: EGraph,
+    input: String,
+    budgets: Vec<usize>,
+    goal: bool,
+    bounded: bool,
+    plan_ns: u64,
+    priming: Option<Priming>,
+}
+
+impl LogCase {
+    pub(super) fn new(req: &Request, prepared: bool) -> Result<Self, String> {
+        let mut empty = EGraph::new(1);
+        empty.set_strict_mode(true);
+        let declarations = empty
+            .parse_program(None, &req.declarations)
+            .map_err(|e| format!("egglog declarations: {e}"))?;
+        let [Command::Datatype { name, variants, .. }, Command::Function {
+            name: root,
+            schema,
+            merge: None,
+            ..
+        }, rewrites @ ..] = declarations.as_slice()
+        else {
+            return Err("egglog declarations must start with datatype T and BenchRoot".into());
+        };
+        if name != SORT
+            || variants.iter().any(|v| {
+                v.types.len() > 2
+                    || v.types.iter().any(|t| t != SORT)
+                    || v.cost.unwrap_or(1) != 1
+                    || v.unextractable
+            })
+            || root != ROOT
+            || !schema.input.is_empty()
+            || schema.output != SORT
+        {
+            return Err("egglog declarations require a unit-cost datatype T and a nullary BenchRoot returning T".into());
+        }
+        if rewrites.len() != req.rules.len() {
+            return Err("egglog declaration rewrite count does not match request".into());
+        }
+        for (i, cmd) in rewrites.iter().enumerate() {
+            let name = format!("r{}", i + 1);
+            if !matches!(cmd, Command::Rewrite(ruleset, rule, false)
+                if ruleset.is_empty() && rule.conditions.is_empty() && rule.name == name)
+            {
+                return Err(format!(
+                    "egglog expected rewrite {name} in the default ruleset"
+                ));
+            }
+        }
+        empty
+            .run_program(declarations)
+            .map_err(|e| format!("egglog install declarations: {e}"))?;
+        let before = empty.num_tuples();
+        if before != 0 {
+            return Err(format!("egglog declarations installed {before} tuples"));
+        }
+        let (plan_ns, priming) = if prepared {
+            let start = Instant::now();
+            let report = empty
+                .step_rules("")
+                .map_err(|e| format!("egglog prime rules: {e}"))?;
+            let plan_ns = start.elapsed().as_nanos() as u64;
+            let after = empty.num_tuples();
+            let matches = report.num_matches_per_rule.values().sum();
+            let updated = report.updated;
+            if after != 0 || matches != 0 || updated {
+                return Err(format!(
+                    "egglog priming was not inert: before={before}, after={after}, matches={matches}, updated={updated}"
+                ));
+            }
+            (
+                plan_ns,
+                Some(Priming {
+                    before,
+                    after,
+                    matches,
+                    updated,
+                }),
+            )
+        } else {
+            (0, None)
+        };
+
+        let mut seed = empty.clone();
+        let goal = req.goal.is_some();
+        let facts = seed
+            .parse_program(None, &req.seed)
+            .map_err(|e| format!("egglog seed: {e}"))?;
+        let valid_goal = match facts.get(1..) {
+            Some([]) => !goal,
+            Some([Command::Action(Action::Expr(_, Expr::Call(_, name, args)))]) => {
+                goal && name == GOAL && args.is_empty()
+            }
+            _ => false,
+        };
+        if !matches!(facts.first(), Some(Command::Action(Action::Set(_, name, args, _)))
+            if name == ROOT && args.is_empty())
+            || !valid_goal
+        {
+            return Err("egglog seed must set BenchRoot and add Bt only for proofs".into());
+        }
+        seed.run_program(facts)
+            .map_err(|e| format!("egglog insert seed: {e}"))?;
+        Self::read_root(&seed, goal).map_err(|e| format!("egglog seed: {e}"))?;
+
+        Ok(Self {
+            empty,
+            seed,
+            input: req.input.clone(),
+            budgets: req.budgets.clone(),
+            goal,
+            bounded: req.profile == "solve",
+            plan_ns,
+            priming,
+        })
+    }
+
+    fn read_root(graph: &EGraph, goal: bool) -> Result<(Value, bool), String> {
+        graph.read(|state| {
+            let root = state
+                .lookup(ROOT, RawValues(Vec::new()))
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "egglog BenchRoot is missing".to_string())?;
+            let proved = if goal {
+                let target = state
+                    .eclass_of(GOAL, RawValues(Vec::new()))
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "egglog seeded Bt is missing".to_string())?;
+                root == target
+            } else {
+                false
+            };
+            Ok((root, proved))
+        })
+    }
+
+    fn restart(&self, dag: &TermDag, best: TermId) -> Result<EGraph, Error> {
+        let mut graph = self.empty.clone();
+        // Extracted DAGs can contain nodes outside the selected term. Only
+        // insert reachable constructors and preserve their sharing.
+        graph.update(|mut state| {
+            let mut values = vec![None; dag.size()];
+            let mut pending = vec![(best, false)];
+            let missing = || Error::ExtractError("incomplete restart term".into());
+            while let Some((id, ready)) = pending.pop() {
+                if values[id].is_some() {
+                    continue;
+                }
+                let Term::App(name, children) = dag.get(id) else {
+                    return Err(Error::ExtractError(
+                        "restart term is not a constructor".into(),
+                    ));
+                };
+                if ready || children.is_empty() {
+                    let value = match children.as_slice() {
+                        [] => state.add(name, RawValues(Vec::new())),
+                        [a] => state.add(name, (values[*a].ok_or_else(missing)?,)),
+                        [a, b] => state.add(
+                            name,
+                            (
+                                values[*a].ok_or_else(missing)?,
+                                values[*b].ok_or_else(missing)?,
+                            ),
+                        ),
+                        _ => {
+                            return Err(Error::ExtractError(
+                                "unsupported restart constructor arity".into(),
+                            ))
+                        }
+                    }?;
+                    values[id] = Some(value);
+                } else {
+                    pending.push((id, true));
+                    pending.extend(children.iter().rev().map(|&child| (child, false)));
+                }
+            }
+            state.set(
+                ROOT,
+                RawValues(Vec::new()),
+                values[best].ok_or_else(missing)?,
+            )?;
+            if self.goal {
+                state.add(GOAL, RawValues(Vec::new()))?;
+            }
+            Ok(())
+        })?;
+        // EGraph::update flushes and rebuilds before returning.
+        Ok(graph)
+    }
+
+    pub(super) fn solve(&self, mut trace: Option<&mut Vec<Json>>) -> Result<u64, String> {
+        let mut graph = self.seed.clone();
+        let poll_goal = self.goal && self.bounded;
+        let observe_goal = self.goal && (poll_goal || trace.is_some());
+        for (pass, &cap) in self.budgets.iter().enumerate() {
+            let mut root = observe_goal
+                .then(|| Self::read_root(&graph, self.goal))
+                .transpose()?;
+            let initial_proved = root.is_some_and(|(_, proved)| proved);
+            let initial_tuples = trace.as_ref().map(|_| graph.num_tuples());
+            let mut steps = trace.as_ref().map(|_| Vec::new());
+            let mut rounds = 0;
+            let mut stop = "initial";
+            if !(poll_goal && initial_proved) {
+                stop = "iteration_limit";
+                for _ in 0..cap {
+                    let report = graph.step_rules("").map_err(|e| {
+                        format!("egglog pass {}, round {}: {e}", pass + 1, rounds + 1)
+                    })?;
+                    rounds += 1;
+                    root = observe_goal
+                        .then(|| Self::read_root(&graph, self.goal))
+                        .transpose()?;
+                    let proved = root.is_some_and(|(_, proved)| proved);
+                    if let Some(steps) = &mut steps {
+                        let matches: BTreeMap<_, _> = report
+                            .num_matches_per_rule
+                            .iter()
+                            .map(|(rule, &count)| (rule.as_ref(), count))
+                            .collect();
+                        steps.push(json!({"matches": matches, "tuples": graph.num_tuples(), "proved": proved}));
+                    }
+                    if poll_goal && proved {
+                        stop = "goal";
+                        break;
+                    }
+                    if report.can_stop {
+                        stop = "fixpoint";
+                        break;
+                    }
+                }
+            }
+            let (root, proved) = match root {
+                Some(state) => state,
+                None => Self::read_root(&graph, self.goal)?,
+            };
+            let sort = graph
+                .get_sort_by_name(SORT)
+                .ok_or("egglog datatype T is missing")?;
+            let (dag, best, cost) = graph
+                .extract_value(sort, root)
+                .map_err(|e| format!("egglog extract pass {}: {e}", pass + 1))?;
+            if let Some(trace) = trace.as_deref_mut() {
+                let seed = if pass == 0 {
+                    &self.input
+                } else {
+                    trace
+                        .last()
+                        .and_then(|p| p["answer"].as_str())
+                        .ok_or("egglog restart trace missing its prior answer")?
+                };
+                let mut record = json!({
+                    "seed": seed,
+                    "initial_proved": initial_proved,
+                    "initial_tuples": initial_tuples,
+                    "proved": proved,
+                    "answer": dag.to_string(best),
+                    "cost": cost,
+                    "rounds": rounds,
+                    "stop": stop,
+                    // Native egglog rule stepping has no resource-cap stop.
+                    "resource_limit": false,
+                    "steps": steps,
+                });
+                if pass == 0 {
+                    record["plan_ns"] = json!(self.plan_ns);
+                    record["priming"] = json!(self.priming);
+                }
+                trace.push(record);
+            }
+            if proved || !self.goal || pass + 1 == self.budgets.len() {
+                black_box((dag, best));
+                return cost
+                    .checked_mul(2)
+                    .map(|cost| cost + u64::from(proved))
+                    .ok_or_else(|| "egglog extract cost overflow".into());
+            }
+            drop(graph);
+            graph = self
+                .restart(&dag, best)
+                .map_err(|e| format!("egglog restart after pass {}: {e}", pass + 1))?;
+        }
+        Err("egglog solve has no pass budgets".into())
+    }
+}
