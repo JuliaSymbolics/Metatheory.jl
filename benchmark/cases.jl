@@ -95,3 +95,7 @@ function cases(inputs)
 end
 
 profiles(c) = isempty(c.budgets) ? () : c.input === DEMORGAN ? ("fixed-2", "solve") : ("solve",)
+
+# Simple scheduling takes egg past 104k nodes in round six of calculational Frege.
+# Share the safety guard across MT and both egg variants, not the native regressions.
+node_limit(profile) = profile == "solve" ? 125_000 : 15_000

@@ -101,17 +101,22 @@ end
       d, control = exercise(job, kind)
       status = check_solve(job, d, control)
       @info "solve" kind job.c.id job.profile status stops=[(p.stop, p.rounds, p.proved) for p in d.passes]
-      if any(p -> p.resource_limit, d.passes)
-        @test status == "resource_limit"
-      else
-        @test status == "ok"
-      end
+      @test status == "ok"
       if job.profile == "fixed-2"
         @test !only(control.passes).proved && only(control.passes).rounds == 1
         @test only(d.passes).proved && only(d.passes).rounds == 2
       end
       if length(d.passes) == 2
         @test decode(d.passes[1].answer) == decode(d.passes[2].seed)
+      end
+    end
+    if kind in (0, 1)
+      limited = fixture(:(!(!(!p))), [1, 1])
+      request_data = JSON.parse(limited.payload)
+      request_data["node_limit"] = 1
+      with_prepared(kind, JSON.json(request_data)) do p
+        @test check_solve(limited, diagnostics(p)) == "resource_limit"
+        @test_throws ErrorException rust_solve(p)
       end
     end
     start, _ = exercise(fixture(true, [1]), kind)

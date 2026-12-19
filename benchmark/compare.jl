@@ -126,7 +126,8 @@ function request(c, rules, profile; budgets = c.budgets)
     println(decl, "(rewrite ", render(rule.left, true), ' ', render(rule.right, true), " :name \"r$i\")")
   end
   seed = "(set (BenchRoot) $(render(c.input, true)))\n" * (isnothing(goal) ? "" : "(Bt)\n")
-  (; id = c.id, profile, budgets, input, goal, rules = pairs, declarations = String(take!(decl)), seed)
+  (; id = c.id, profile, budgets, node_limit = node_limit(profile), input, goal,
+     rules = pairs, declarations = String(take!(decl)), seed)
 end
 
 function tree_cost(x)

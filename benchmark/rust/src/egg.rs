@@ -133,6 +133,7 @@ pub(super) struct Recipe<L: Language> {
     goal: Option<RecExpr<L>>,
     rules: Vec<Rewrite<L, ()>>,
     budgets: Vec<usize>,
+    node_limit: usize,
     goal_hook: bool,
 }
 
@@ -180,6 +181,7 @@ impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L
             goal,
             rules,
             budgets: req.budgets.clone(),
+            node_limit: req.node_limit,
             goal_hook: req.profile == "solve" && req.goal.is_some(),
         })
     }
@@ -200,7 +202,7 @@ impl<L: Language + fmt::Display + 'static> Recipe<L> {
             let mut runner = Runner::default()
                 .with_scheduler(SimpleScheduler)
                 .with_iter_limit(cap)
-                .with_node_limit(15_000)
+                .with_node_limit(self.node_limit)
                 .with_expr(seed);
             if let Some(goal) = &self.goal {
                 runner = runner.with_expr(goal);
@@ -260,6 +262,7 @@ impl<L: Language + fmt::Display + 'static> Recipe<L> {
                     "rounds": rounds,
                     "stop": stop,
                     "native_stop": format!("{reason:?}"),
+                    "memo": runner.egraph.total_size(),
                     "resource_limit": resource_limit,
                     "partial": partial,
                 }));

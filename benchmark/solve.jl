@@ -15,7 +15,7 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
     stop, rounds = :initial, 0
     if !(poll && initial_proved)
       params = SaturationParams(timeout = cap, scheduler = Schedulers.SimpleScheduler,
-        timer = false, enodelimit = 15000, eclasslimit = 15000)
+        timer = false, enodelimit = node_limit(job.profile), eclasslimit = 15000)
       poll && (params.goal = reached)
       report = saturate!(g, job.rules, params)
       stop, rounds = report.reason, report.iterations

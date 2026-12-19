@@ -14,6 +14,7 @@ struct Request {
     id: String,
     profile: String,
     budgets: Vec<usize>,
+    node_limit: usize,
     input: String,
     goal: Option<String>,
     rules: Vec<(String, String)>,
@@ -52,6 +53,7 @@ impl Prepared {
         if !matches!(req.profile.as_str(), "solve" | "fixed-2")
             || req.budgets.is_empty()
             || req.budgets.contains(&0)
+            || req.node_limit == 0
             || !matches!(req.goal.as_deref(), None | Some("Bt"))
         {
             return Err(format!("{}: invalid solve contract", req.id));
