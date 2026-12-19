@@ -5,7 +5,7 @@ using Metatheory.VecExprModule
 using TermInterface
 using Metatheory: Metatheory
 
-using Metatheory: alwaystrue, ematch_compile, match_compile
+using Metatheory: alwaystrue, ematch_compile, match_compile, InvalidRuleError
 
 export @rule
 export @theory
@@ -15,7 +15,7 @@ export @capture
 
 function makesegment(s::Expr, pvars, mod)
   if s.head != :(::)
-    error("Syntax for specifying a segment is ~~x::\$predicate, where predicate is a boolean function or a type")
+    throw(InvalidRuleError("a segment variable is written `~~x` or `~~x::p`, where `p` is a predicate function or a type; got `~~$s`"))
   end
 
   name, predicate = children(s)
@@ -30,12 +30,7 @@ end
 
 function makevar(s::Expr, pvars, mod)
   if s.head != :(::)
-    throw(
-      DomainError(
-        s,
-        "Syntax for specifying a slot is ~x::\$predicate, where predicate is a boolean function or a type",
-      ),
-    )
+    throw(InvalidRuleError("a slot variable is written `~x` or `~x::p`, where `p` is a predicate function or a type; got `~$s`"))
   end
 
   # TODO support anonymous functions for predicates
@@ -51,8 +46,7 @@ end
 
 function makepredicate(mod, predicate::Expr)
   T = Core.eval(mod, predicate)
-  T isa Type ||
-    error("Predicate expression `$predicate` does not evaluate to a Type; got $(typeof(T))")
+  T isa Type || throw(InvalidRuleError("the predicate expression `$predicate` does not evaluate to a type; got a `$(typeof(T))`"))
   Base.Fix2(isa, T)
 end
 
@@ -73,15 +67,10 @@ function makeconsequent(expr::Expr)
           v
         elseif v isa Expr && iscall(v) && operation(v) === :(~)
           n = v.args[2]
-          @assert n isa Symbol
+          n isa Symbol || throw(InvalidRuleError("a segment variable is written `~~x`, where `x` is a name; got `~~$n`"))
           n
         else
-          throw(
-            DomainError(
-              v,
-              "Wrong usage of `~` in patterns. Must be a pattern variable `~x` or a segment variable `~~x`",
-            ),
-          )
+          throw(InvalidRuleError("`~` must be followed by a name, as in the pattern variable `~x` or the segment variable `~~x`; got `~$v`"))
         end
       end
     else
@@ -174,7 +163,9 @@ end
 isdefined_nested(mod, ex) = true
 isdefined_nested(mod, ex::Symbol) = isdefined(mod, ex)
 function isdefined_nested(mod, ex::Expr)
-  @assert ex.head === :.
+  ex.head === :. || throw(
+    InvalidRuleError("the operation `$ex` of a term is neither a name, a qualified name such as `Base.f`, nor a pattern variable"),
+  )
   r_unquoted = ex.args[2]
   r = r_unquoted isa QuoteNode ? r_unquoted.value : r_unquoted
   isdefined_nested(mod, ex.args[1]) || return false
@@ -253,7 +244,7 @@ julia> @slots x y z a b c Chain([
 See also: [`@rule`](@ref), [`@capture`](@ref)
 """
 macro slots(args...)
-  length(args) >= 1 || ArgumentError("@slots requires at least one argument")
+  length(args) >= 1 || throw(InvalidRuleError("", __source__, "@slots requires at least one argument"))
   slots = args[1:(end - 1)]
   expr = args[end]
 
@@ -276,8 +267,8 @@ directly (without using `~`).  To declare slots for several rules at once, see
 the `@slots` macro.
 
 If an expression matches LHS entirely, then it is rewritten to the pattern in
-the RHS , whose local scope includes the slot matches as variables. Segment
-(`~x`) and slot variables (`~~x`) on the RHS will substitute the result of the
+the RHS , whose local scope includes the slot matches as variables. Slot
+(`~x`) and segment variables (`~~x`) on the RHS will substitute the result of the
 matches found for these variables in the LHS.
 
 **Rule operators**:
@@ -392,11 +383,53 @@ Note that this is syntactic sugar and that it is the same as
 `@rule ~x => f(~x) ? ~x : nothing`.
 
 **Compatibility**:
-Segment variables may still be written as (`~~x`), and slot (`~x`) and segment (`~x...` or `~~x`) syntaxes on the RHS will still substitute the result of the matches.
+Segment variables may still be written as (`~~x`), and on the RHS of a dynamic rule (`=>`) slot (`~x`) and segment (`~x...` or `~~x`) syntaxes will still substitute the result of the matches.
+In the patterns of a rule, a variable is a slot or a segment wherever it is written, and has the predicates written on any of its occurrences, on both sides of `-->`, `==` and `!=` rules.
 See also: [`@capture`](@ref), [`@slots`](@ref)
 """
 macro rule(args...)
-  length(args) >= 1 || throw(ArgumentError("@rule requires at least one argument"))
+  isempty(args) && throw(InvalidRuleError("", __source__, "@rule requires at least one argument"))
+  in_rule_context(args[end], __source__) do
+    rule_expr(__source__, __module__, args...)
+  end
+end
+
+"""
+    in_rule_context(f, rule, source::LineNumberNode)
+
+Call `f`, which defines `rule`, the expression of a rule or pattern written at
+`source`. Rethrow an [`InvalidRuleError`](@ref) that `f` throws with the text of
+`rule` and `source`. It is thrown after the `catch` block, so that Julia does
+not show the error without them as its cause.
+"""
+function in_rule_context(f, rule, source::LineNumberNode)
+  err = try
+    return f()
+  catch e
+    e isa InvalidRuleError && isempty(e.rule) && isnothing(e.source) || rethrow()
+    e
+  end
+  throw(InvalidRuleError(string(rule), source, err.msg))
+end
+
+"""
+    check_matched_term(p::Pat, what::String)
+
+Throw an [`InvalidRuleError`](@ref) if `p`, which is matched, is a segment
+variable: it matches a sequence of terms, not a term. `what` names `p` in the
+message.
+"""
+function check_matched_term(p::Pat, what::String)
+  p.type === PAT_SEGMENT || return
+  throw(
+    InvalidRuleError(
+      "$what is the segment variable `~~$(p.name)`, which matches a sequence of terms: \
+       what is matched must be a term. Wrap the segment in one, as in `f(~~$(p.name))`.",
+    ),
+  )
+end
+
+function rule_expr(source::LineNumberNode, mod::Module, args...)
   rule_name = if args[1] isa String
     str = args[1]
     args = args[2:end]
@@ -404,18 +437,20 @@ macro rule(args...)
   else
     ""
   end
+  isempty(args) && throw(InvalidRuleError("@rule requires a rule after its name"))
 
   slots = args[1:(end - 1)]
   expr = args[end]
 
-  ex = macroexpand(__module__, expr)
-  op = iscall(ex) ? operation(ex) : head(ex)
-
-  @assert op in (:(==), :(=>), :(-->), :(!=))
+  ex = macroexpand(mod, expr)
+  op = ex isa Expr ? (iscall(ex) ? operation(ex) : head(ex)) : nothing
+  op in (:(==), :(=>), :(-->), :(!=)) ||
+    throw(InvalidRuleError("a rule is written `left --> right`, `left == right`, `left != right` or `left => right`"))
 
   l, r = iscall(ex) ? arguments(ex) : children(ex)
   pvars = Symbol[]
-  lhs::Pat = makepattern(l, pvars, slots, __module__)
+  lhs::Pat = makepattern(l, pvars, slots, mod)
+  check_matched_term(lhs, "the left-hand side")
   ppvars = Patterns.patvars(lhs)
 
   @assert pvars == ppvars
@@ -425,6 +460,7 @@ macro rule(args...)
 
   ematcher_right_expr = :nothing
   matcher_right_expr = :nothing
+  inverse_left = inverse_right = pat_empty()
 
   rhs_pat = pat_empty()
   # TODO  have a failing function
@@ -436,24 +472,33 @@ macro rule(args...)
     rhs_original = makeconsequent(rhs_rewritten)
     params = Expr(:tuple, :_lhs_expr, :_egraph, pvars...)
     rhs_fun = :($(esc(params)) -> $(esc(rhs_original)))
+    Patterns.unify_patvars!(lhs)
   else
-    rhs_pat = makepattern(r, pvars, slots, __module__)
-    unbound = setdiff(patvars(rhs_pat), ppvars)
-    if !isempty(unbound) && op == :(-->)
-      throw(
-        ArgumentError(
-          "pattern variable(s) $(join(unbound, ", ")) on the right-hand side of rule `$expr` do not appear on the left-hand side. " *
-          "To use the symbol instead of a pattern variable, quote it: `:$(first(unbound))`.",
+    rhs_pat = makepattern(r, pvars, slots, mod)
+    if op == :(-->)
+      unbound = setdiff(patvars(rhs_pat), ppvars)
+      isempty(unbound) || throw(
+        InvalidRuleError(
+          "pattern variable(s) $(join(unbound, ", ")) on the right-hand side do not appear on the left-hand side. \
+           To use the symbol instead of a pattern variable, quote it: `:$(first(unbound))`.",
+        ),
+      )
+    else
+      check_matched_term(rhs_pat, "the right-hand side")
+      onesided = symdiff(ppvars, patvars(rhs_pat))
+      isempty(onesided) || throw(
+        InvalidRuleError(
+          "pattern variable(s) $(join(onesided, ", ")) must appear on both sides of a `$op` rule: \
+           either side can be matched, and it must bind the variables of the other side.",
         ),
       )
     end
     setdebrujin!(rhs_pat, pvars)
     rhs_original = r
-    # A pattern variable has one predicate, wherever it is written.
-    op == :(-->) ? Patterns.unify_predicates!(lhs) : Patterns.unify_predicates!(lhs, rhs_pat)
+    # A pattern variable has one kind and one predicate, wherever it is written.
+    Patterns.unify_patvars!(lhs, rhs_pat)
     Patterns.index_constants!(rhs_pat, constants)
   end
-  op == :(=>) && Patterns.unify_predicates!(lhs)
 
   setdebrujin!(lhs, pvars)
   Patterns.index_constants!(lhs, constants)
@@ -464,15 +509,18 @@ macro rule(args...)
 
   # The compiled matchers are not escaped: they only refer to names of this
   # package, which must not be looked up in the module that defines the rule.
-  ematcher_left_expr = ematch_compile(lhs, pvars, 1)
+  ematcher_left_expr = ematch_compile(lhs, pvars)
 
-  if op in (:(==), :(!=)) # Bidirectional rule
-    ematcher_right_expr = ematch_compile(rhs_pat, pvars, -1)
-    matcher_right_expr = match_compile(rhs_pat, pvars)
-    extravars = setdiff(pvars, patvars(lhs) ∩ patvars(rhs_pat))
-    if !isempty(extravars)
-      error("unbound pattern variables $extravars when creating bidirectional rule")
-    end
+  # The right-hand side is matched by `==` and `!=` rules, and by the inverse of
+  # a `-->` rule. It is compiled with its pattern variables numbered by their
+  # first occurrence in it, as if the rule were written swapped: `inv` then
+  # makes the rule `@rule` makes from the swapped text.
+  if op != :(=>) && isnothing(Metatheory.Rules.inversion_problem(lhs, rhs_pat))
+    inverse_pvars = patvars(rhs_pat)
+    inverse_left = Patterns.renumbered(rhs_pat, inverse_pvars)
+    inverse_right = Patterns.renumbered(lhs, inverse_pvars)
+    ematcher_right_expr = ematch_compile(inverse_left, inverse_pvars)
+    matcher_right_expr = match_compile(inverse_left, inverse_pvars)
   end
 
   matcher_left_expr = match_compile(lhs, pvars)
@@ -481,7 +529,7 @@ macro rule(args...)
   op = (op == :(=>)) ? :(|>) : op
 
   quote
-    $(__source__)
+    $(source)
     RewriteRule(;
       name = $rule_name,
       op = $op,
@@ -493,11 +541,14 @@ macro rule(args...)
       ematcher_right! = $ematcher_right_expr,
       matcher_left = $matcher_left_expr,
       matcher_right = $matcher_right_expr,
+      inverse_left = $inverse_left,
+      inverse_right = $inverse_right,
       lhs_original = $(QuoteNode(l)),
       rhs_original = $(QuoteNode(rhs_original)),
       has_segments = $has_segs,
       segment_patvars = $seg_patvars_bv,
       constants = $constants,
+      source = $(QuoteNode(source)),
     )
   end
 end
@@ -529,15 +580,18 @@ julia> v = [
 ```
 """
 macro theory(args...)
-  esc(_theory(args...))
+  in_rule_context("", __source__) do
+    esc(_theory(args...))
+  end
 end
 
 function _theory(args...)
-  length(args) >= 1 || ArgumentError("@theory requires at least one argument")
+  length(args) >= 1 || throw(InvalidRuleError("@theory requires at least one argument"))
   slots = args[1:(end - 1)]
   e = args[end]
 
-  e.head == :block || error("theory is not in form begin a => b; ... end")
+  e isa Expr && e.head === :block ||
+    throw(InvalidRuleError("the rules of a theory are written in a block: `begin left --> right; ... end`"))
 
   rule_macro = GlobalRef(@__MODULE__, Symbol("@rule"))
   rules = Any[]
@@ -573,14 +627,21 @@ x = a
 See also: [`@rule`](@ref)
 """
 macro capture(args...)
-  length(args) >= 2 || ArgumentError("@capture requires at least two arguments")
+  length(args) >= 2 || throw(InvalidRuleError("", __source__, "@capture requires an expression and a pattern"))
+  in_rule_context(args[end], __source__) do
+    capture_expr(__source__, __module__, args...)
+  end
+end
+
+function capture_expr(source::LineNumberNode, mod::Module, args...)
   slots = args[1:(end - 2)]
   ex = args[end - 1]
   l = args[end]
-  l = macroexpand(__module__, l)
+  l = macroexpand(mod, l)
 
   pvars = Symbol[]
-  lhs = makepattern(l, pvars, slots, __module__)
+  lhs = makepattern(l, pvars, slots, mod)
+  check_matched_term(lhs, "the pattern")
   bind_exprs = Expr[]
 
   for key in pvars
@@ -589,13 +650,13 @@ macro capture(args...)
   end
 
   setdebrujin!(lhs, pvars)
-  Patterns.unify_predicates!(lhs)
+  Patterns.unify_patvars!(lhs)
 
   matcher_left_expr = match_compile(lhs, pvars)
 
 
   ret = quote
-    $(__source__)
+    $(source)
     rule = DynamicRule(;
       op = (|>),
       patvars = $pvars,

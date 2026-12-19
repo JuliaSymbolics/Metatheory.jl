@@ -278,8 +278,9 @@ end
 # Actual Instructions
 # ==============================================================
 
-# Assume pattern is always PAT_EXPR
-function match_term_op(pattern::Pat, tsym::Symbol, ::Union{Function,DataType,UnionAll})
+# Assume pattern is always PAT_EXPR. The operation is the value its name was
+# bound to when the rule was defined: a function, a type or any callable object.
+function match_term_op(pattern::Pat, tsym::Symbol, ::Any)
   t_op = Symbol(tsym, :_op)
   :($t_op == $(pattern.head) || $t_op == $(QuoteNode(pattern.name)) || @goto backtrack)
 end

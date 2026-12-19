@@ -49,13 +49,12 @@ Find the ids, in `g`, of the constants of every rule of `theory`, adding to `g`
 the constants that it does not have yet. E-graphs number their constants
 independently, so this is done once for every saturation of an e-graph.
 
-Every rule is checked first ([`check_egraph_pattern`](@ref)): a rule that
+Every rule is checked first ([`check_egraph_rule`](@ref)): a rule that
 e-graphs can not use is rejected before the e-graph changes.
 """
 function bind_theory!(ws::Workspace, g::EGraph, theory::AbstractVector{<:RewriteRule})
   for rule in theory
-    check_egraph_pattern(rule, rule.left)
-    check_egraph_pattern(rule, rule.right)
+    check_egraph_rule(g, rule)
   end
   empty!(ws.rule_constants)
   for rule in theory
@@ -65,17 +64,53 @@ function bind_theory!(ws::Workspace, g::EGraph, theory::AbstractVector{<:Rewrite
 end
 
 """
-    check_egraph_pattern(rule::RewriteRule, p::Pat)
+    check_egraph_rule(g::EGraph, rule::RewriteRule)
 
-Throw an `ArgumentError` if `p`, a pattern of `rule`, has a term whose
-operation is a pattern variable, as in `(~f)(~x)`: such a rule only works in
-classical rewriting.
+Throw an [`UnsupportedRuleError`](@ref) if e-graphs cannot use `rule`, which
+works in classical rewriting:
+
+- A term of the rule has a pattern variable as its operation, as in
+  `(~f)(~x)`: e-graphs keep the operation of a term as a constant.
+- Its right-hand side is a segment variable, which builds a sequence of terms,
+  not an e-class.
+- A predicate function of a pattern variable that `g` matches has no method
+  for `g` and an e-class (for a segment variable, a vector of e-classes):
+  e-graphs call `p(g, eclass)` where classical rewriting calls `p(term)`.
 """
-function check_egraph_pattern(rule::RewriteRule, p::Pat)
-  p.type === PAT_EXPR || return
-  p.head isa Pat && throw(ArgumentError("rule `$rule`: $(variable_operation_message(p))"))
-  for child in p.children
-    check_egraph_pattern(rule, child)
+function check_egraph_rule(g::EGraph, rule::RewriteRule)
+  rule.right.type === PAT_SEGMENT && throw(
+    UnsupportedRuleError(
+      rule,
+      "its right-hand side is the segment variable `~~$(rule.right.name)`: it builds a sequence of terms, \
+       which an e-graph cannot add as one e-class",
+    ),
+  )
+  check_egraph_pattern(g, rule, rule.left, true)
+  check_egraph_pattern(g, rule, rule.right, is_bidirectional(rule))
+end
+
+function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched::Bool) where {E,A}
+  if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
+    matched || return
+    predicate = p.predicate
+    (predicate === alwaystrue || predicate isa Base.Fix2{typeof(isa)}) && return
+    eclass_type, eclass_name = p.type === PAT_SEGMENT ? (Vector{EClass{A}}, "Vector{EClass}") : (EClass{A}, "EClass")
+    for f in Patterns.predicate_functions(predicate)
+      hasmethod(f, Tuple{typeof(g),eclass_type}) && continue
+      throw(
+        UnsupportedRuleError(
+          rule,
+          "the predicate `$f` of pattern variable `$(p.name)` has no method `$f(::EGraph, ::$eclass_name)`: \
+           e-graphs call a predicate function with the e-graph and the e-class of the variable \
+           (for a segment variable, the vector of its e-classes), classical rewriting with the term.",
+        ),
+      )
+    end
+  elseif p.type === PAT_EXPR
+    p.head isa Pat && throw(UnsupportedRuleError(rule, variable_operation_message(p)))
+    for child in p.children
+      check_egraph_pattern(g, rule, child, matched)
+    end
   end
 end
 
@@ -199,7 +234,9 @@ end
 
 """
 Search the e-classes where `pattern` can match, with the e-matcher compiled
-from `pattern`. Returns the number of matches found, at most `limit`.
+from `pattern`. Returns the number of matches found, at most `limit`. The
+matches record `direction * rule_idx`: `direction` is `1` when `pattern` is the
+left-hand side of the rule, `-1` when it is the right-hand side.
 
 The function is compiled for every e-matcher: calling it is the only dynamic
 dispatch of the search of a pattern.
@@ -209,6 +246,7 @@ function search_pattern!(
   ematcher!::F,
   pattern::Pat,
   rule_idx::Int,
+  direction::Int,
   scheduler::AbstractScheduler,
   ws::Workspace,
   limit::Int,
@@ -220,7 +258,7 @@ function search_pattern!(
     cansearch(scheduler, rule_idx, id) || continue
     n_matches >= limit && break
     ws.limit = limit - n_matches
-    n_class_matches::Int = ematcher!(g, rule_idx, id, ws)
+    n_class_matches::Int = ematcher!(g, direction * rule_idx, id, ws)
     n_matches += n_class_matches
     inform!(scheduler, rule_idx, id, n_class_matches)
   end
@@ -236,9 +274,9 @@ function search_rule!(
   ws::Workspace,
   limit::Int,
 )::Int
-  n_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, scheduler, ws, limit)::Int
+  n_matches = search_pattern!(g, rule.ematcher_left!, rule.left, rule_idx, 1, scheduler, ws, limit)::Int
   if is_bidirectional(rule) && n_matches < limit
-    n_matches += search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, scheduler, ws, limit - n_matches)::Int
+    n_matches += search_pattern!(g, rule.ematcher_right!, rule.right, rule_idx, -1, scheduler, ws, limit - n_matches)::Int
   end
   n_matches
 end
@@ -403,13 +441,14 @@ function apply_rule!(
     new_id::Id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, rule.right)
     RuleApplicationResult(:nothing, new_id, id)
   elseif rule.op === (==) # EqualityRule
-    pat_to_inst = direction == 1 ? rule.right : rule.left
+    # A match of the right-hand side binds the variables as numbered in `inverse_left`
+    pat_to_inst = direction == 1 ? rule.right : rule.inverse_right
     new_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst)
     RuleApplicationResult(:nothing, new_id, id)
   elseif rule.op === (!=) # UnequalRule
     # The two sides must not be in the same e-class. Checking it does not
     # change the e-graph: the other side is looked up, not added.
-    pat_to_inst = direction == 1 ? rule.right : rule.left
+    pat_to_inst = direction == 1 ? rule.right : rule.inverse_right
     other_id = instantiate_enode!(ws, g, bindings, isliteral_bitvec, pat_to_inst, false)
 
     if !iszero(other_id) && find(g, id) == find(g, other_id)
