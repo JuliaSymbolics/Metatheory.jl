@@ -94,13 +94,13 @@ function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched
     matched || return
     predicate = p.predicate
     (predicate === alwaystrue || predicate isa Base.Fix2{typeof(isa)}) && return
-    eclasses = p.type === PAT_SEGMENT ? Vector{EClass{A}} : EClass{A}
+    eclass_type, eclass_name = p.type === PAT_SEGMENT ? (Vector{EClass{A}}, "Vector{EClass}") : (EClass{A}, "EClass")
     for f in Patterns.predicate_functions(predicate)
-      hasmethod(f, Tuple{typeof(g),eclasses}) && continue
+      hasmethod(f, Tuple{typeof(g),eclass_type}) && continue
       throw(
         UnsupportedRuleError(
           rule,
-          "the predicate `$f` of pattern variable `$(p.name)` has no method `$f(::EGraph, ::$(nameof(eclasses)))`: \
+          "the predicate `$f` of pattern variable `$(p.name)` has no method `$f(::EGraph, ::$eclass_name)`: \
            e-graphs call a predicate function with the e-graph and the e-class of the variable \
            (for a segment variable, the vector of its e-classes), classical rewriting with the term.",
         ),

@@ -389,27 +389,32 @@ See also: [`@capture`](@ref), [`@slots`](@ref)
 """
 macro rule(args...)
   isempty(args) && throw(InvalidRuleError("", __source__, "@rule requires at least one argument"))
-  in_rule_context(string(args[end]), __source__) do
+  in_rule_context(args[end], __source__) do
     rule_expr(__source__, __module__, args...)
   end
 end
 
 """
-    in_rule_context(f, text::String, source::LineNumberNode)
+    in_rule_context(f, rule, source::LineNumberNode)
 
-Call `f`, which defines the rule or pattern `text` written at `source`. An
-[`InvalidRuleError`](@ref) that `f` throws gets `text` and `source`.
+Call `f`, which defines `rule`, the expression of a rule or pattern written at
+`source`. Rethrow an [`InvalidRuleError`](@ref) that `f` throws with the text of
+`rule` and `source`. It is thrown after the `catch` block, so that Julia does
+not show the error without them as its cause.
 """
-function in_rule_context(f, text::String, source::LineNumberNode)
-  try
-    f()
+function in_rule_context(f, rule, source::LineNumberNode)
+  err = try
+    return f()
   catch e
     e isa InvalidRuleError && isempty(e.rule) && isnothing(e.source) || rethrow()
-    throw(InvalidRuleError(text, source, e.msg))
+    e
   end
+  throw(InvalidRuleError(string(rule), source, err.msg))
 end
 
 """
+    check_matched_term(p::Pat, what::String)
+
 Throw an [`InvalidRuleError`](@ref) if `p`, which is matched, is a segment
 variable: it matches a sequence of terms, not a term. `what` names `p` in the
 message.
@@ -539,8 +544,7 @@ function rule_expr(source::LineNumberNode, mod::Module, args...)
       inverse_left = $inverse_left,
       inverse_right = $inverse_right,
       lhs_original = $(QuoteNode(l)),
-      # Without line numbers: two rules written alike on different lines are equal
-      rhs_original = $(QuoteNode(Base.remove_linenums!(deepcopy(rhs_original)))),
+      rhs_original = $(QuoteNode(rhs_original)),
       has_segments = $has_segs,
       segment_patvars = $seg_patvars_bv,
       constants = $constants,
@@ -624,7 +628,7 @@ See also: [`@rule`](@ref)
 """
 macro capture(args...)
   length(args) >= 2 || throw(InvalidRuleError("", __source__, "@capture requires an expression and a pattern"))
-  in_rule_context(string(args[end]), __source__) do
+  in_rule_context(args[end], __source__) do
     capture_expr(__source__, __module__, args...)
   end
 end

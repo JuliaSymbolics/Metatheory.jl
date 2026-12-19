@@ -109,18 +109,18 @@ is_bidirectional(r::RewriteRule) = r.op in (==, !=)
 """
     isinvertible(r::RewriteRule)::Bool
 
-Whether `inv(r)` is a rule. `==` and `!=` rules are invertible. A `-->` rule is
-invertible when its right-hand side can be matched: every pattern variable of
-its left-hand side appears on it, and it is a term, not a segment variable. A
-dynamic rule (`=>`) is not invertible.
+Return `true` if `inv(r)` can invert `r`. `==` and `!=` rules are invertible.
+A `-->` rule is invertible when its right-hand side can be matched: every
+pattern variable of its left-hand side appears on it, and it is a term, not a
+segment variable. A dynamic rule (`=>`) is not invertible.
 """
 isinvertible(r::RewriteRule) = !isnothing(r.matcher_right)
 
 """
     inversion_problem(left::Pat, right::Pat)::Union{Nothing,String}
 
-Why a rule with sides `left` and `right` cannot be inverted, or `nothing` if it
-can. `@rule` compiles the matchers of the right-hand side only when it can.
+Return why a rule with sides `left` and `right` cannot be inverted, or `nothing`
+if it can. `@rule` compiles the matchers of the right-hand side only when it can.
 """
 function inversion_problem(left::Pat, right::Pat)::Union{Nothing,String}
   if right.type === PAT_SEGMENT
@@ -133,24 +133,25 @@ function inversion_problem(left::Pat, right::Pat)::Union{Nothing,String}
 end
 
 """
-Two rules are equal when they have the same operator and the same sides, up to
+    ==(a::RewriteRule, b::RewriteRule)
+
+Return `true` if `a` and `b` have the same operator and the same sides, up to
 the names of their pattern variables: a variable is compared by its de Bruijn
 index, the position of its first occurrence. Its kind and predicates must be the
 same. The inverse of a rule is equal to the rule written swapped. The name of a
-rule is not compared. The variables of a dynamic rule (`=>`) are compared by
-name, as the code on its right-hand side uses them, and that code with `==`.
+rule is not compared. The right-hand side of a dynamic rule (`=>`) is code that
+can capture values and refer to globals, so its function is compared with
+`===`: two dynamic rules are equal when they come from the same `@rule` with
+the same captured values.
 """
 function Base.:(==)(a::RewriteRule, b::RewriteRule)
-  a.op === b.op || return false
-  by_name = a.op === (|>)
-  same_rule_pattern(a.left, b.left, by_name) || return false
-  by_name ? a.rhs_original == b.rhs_original : same_rule_pattern(a.right, b.right, false)
+  a.op === b.op && same_rule_pattern(a.left, b.left) || return false
+  a.op === (|>) ? a.right_fun === b.right_fun : same_rule_pattern(a.right, b.right)
 end
 
 function Base.hash(r::RewriteRule, h::UInt)
-  by_name = r.op === (|>)
-  h = hash_rule_pattern(r.left, by_name, hash(r.op, h))
-  by_name ? hash(r.rhs_original, h) : hash_rule_pattern(r.right, false, h)
+  h = hash_rule_pattern(r.left, hash(r.op, h))
+  r.op === (|>) ? hash(r.right_fun, h) : hash_rule_pattern(r.right, h)
 end
 
 function show_rule(io::IO, r::RewriteRule)
@@ -238,9 +239,9 @@ end
 """
     inv(r::RewriteRule)
 
-The rule `r` with its sides swapped, numbered and compiled as if it were
+Return the rule `r` with its sides swapped, numbered and compiled as if it were
 written swapped: `inv(@rule f(~x, ~y) --> g(~y, ~x)) == @rule g(~y, ~x) --> f(~x, ~y)`,
-and `inv(inv(r)) == r`. Throws a [`NotInvertibleError`](@ref) unless
+and `inv(inv(r)) == r`. Throw a [`NotInvertibleError`](@ref) unless
 [`isinvertible(r)`](@ref isinvertible).
 """
 function Base.inv(r::RewriteRule)

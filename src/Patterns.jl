@@ -138,9 +138,9 @@ patvars(p::Pat) = unique!(patvars!(p, Symbol[]))
 """
     renumbered(p::Pat, pvars::Vector{Symbol})::Pat
 
-A copy of `p` in which every pattern variable has its position in `pvars` as
-de Bruijn index. The copy shares its ground terms, constants and predicates
-with `p`.
+Return a copy of `p` in which every pattern variable has its position in
+`pvars` as de Bruijn index. The copy shares its ground terms, constants and
+predicates with `p`.
 """
 function renumbered(p::Pat, pvars::Vector{Symbol})::Pat
   q = Pat(p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children, p.head_slot, p.name_slot)
@@ -158,50 +158,49 @@ function renumbered(p::Pat, pvars::Vector{Symbol})::Pat
 end
 
 """
-    same_rule_pattern(a::Pat, b::Pat, by_name::Bool)::Bool
+    same_rule_pattern(a::Pat, b::Pat)::Bool
 
-Whether `a` and `b`, the same side of two rules, are the same pattern. A pattern
-variable is compared by its de Bruijn index, the position of its first
+Return `true` if `a` and `b`, the same side of two rules, are the same pattern.
+A pattern variable is compared by its de Bruijn index, the position of its first
 occurrence in its rule, so that renaming the variables of a rule does not change
-it; with `by_name`, by its name, which the code on the right-hand side of a
-dynamic rule refers to. It must have the same kind and the same predicates in
-both, predicate functions in any order.
+it. It must have the same kind and the same predicates in both, predicate
+functions in any order.
 """
-function same_rule_pattern(a::Pat, b::Pat, by_name::Bool)::Bool
+function same_rule_pattern(a::Pat, b::Pat)::Bool
   a.type === b.type || return false
   if a.type === PAT_LITERAL
     same_constant(a.head, b.head)
   elseif a.type === PAT_VARIABLE || a.type === PAT_SEGMENT
-    (by_name ? a.name === b.name : a.idx == b.idx) && same_predicate(a.predicate, b.predicate)
+    a.idx == b.idx && same_predicate(a.predicate, b.predicate)
   else
     a.iscall === b.iscall && length(a.children) == length(b.children) || return false
     if a.head isa Pat
-      b.head isa Pat && same_rule_pattern(a.head, b.head, by_name) || return false
+      b.head isa Pat && same_rule_pattern(a.head, b.head) || return false
     else
       isequal(a.head, b.head) && isequal(a.name, b.name) || return false
     end
-    all(i -> same_rule_pattern(a.children[i], b.children[i], by_name), eachindex(a.children))
+    all(i -> same_rule_pattern(a.children[i], b.children[i]), eachindex(a.children))
   end
 end
 
 same_predicate(a::Function, b::Function) = a === b || issetequal(predicate_functions(a), predicate_functions(b))
 
 """
-    hash_rule_pattern(p::Pat, by_name::Bool, h::UInt)::UInt
+    hash_rule_pattern(p::Pat, h::UInt)::UInt
 
-A hash of `p` consistent with [`same_rule_pattern`](@ref). Predicates are left out.
+Return a hash of `p` consistent with [`same_rule_pattern`](@ref). Predicates are left out.
 """
-function hash_rule_pattern(p::Pat, by_name::Bool, h::UInt)::UInt
+function hash_rule_pattern(p::Pat, h::UInt)::UInt
   h = hash(p.type, h)
   if p.type === PAT_LITERAL
     hash(p.head, hash(typeof(p.head), h))
   elseif p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
-    by_name ? hash(p.name, h) : hash(p.idx, h)
+    hash(p.idx, h)
   else
     h = hash(p.iscall, h)
-    h = p.head isa Pat ? hash_rule_pattern(p.head, by_name, h) : hash(p.name, hash(p.head, h))
+    h = p.head isa Pat ? hash_rule_pattern(p.head, h) : hash(p.name, hash(p.head, h))
     for child in p.children
-      h = hash_rule_pattern(child, by_name, h)
+      h = hash_rule_pattern(child, h)
     end
     h
   end
@@ -285,8 +284,9 @@ function collect_patvars!(kinds::Dict{Symbol,PatternType}, predicates::Dict{Symb
       InvalidRuleError(
         "pattern variable `$(p.name)` is written both as a slot, `~$(p.name)`, and as a segment, `~~$(p.name)`: \
          a slot matches one term and a segment a sequence of terms, write it one way. \
-         To use the terms of the segment as one argument, wrap them in a term, as in `[~~$(p.name)]`: \
-         `~~$(p.name)` alone splices them.",
+         `~~$(p.name)` splices the terms of the segment, and `[~~$(p.name)]` passes them as one argument, \
+         a vector expression (`Expr(:vect, ...)`). For the vector of the terms itself, use a dynamic rule (`=>`), \
+         in which `$(p.name)` is that vector.",
       ),
     )
     p.predicate === alwaystrue && return

@@ -210,10 +210,13 @@ end
   @test (@rule f(~x::_iseven, ~x::_positive) --> 0) == (@rule f(~x::_positive, ~x::_iseven) --> 0)
   @test hash(@rule f(~x::_iseven, ~x::_positive) --> 0) == hash(@rule f(~x::_positive, ~x::_iseven) --> 0)
 
-  # The code of a dynamic rule uses the names of the variables
-  @test (@rule f(~x) => 1) != (@rule f(~x) => 2)
-  @test (@rule f(~x) => x) != (@rule f(~y) => y)
-  @test (@rule f(~x) => x + 1) == (@rule f(~x) => x + 1)
+  # A dynamic rule is compared by its function, which can capture values: the
+  # same code is not enough
+  @test (@rule f(~x) => 1) != (@rule f(~x) => 1.0)
+  capturing(k) = @rule f(~x) => k
+  @test capturing(1) == capturing(1) && hash(capturing(1)) == hash(capturing(1))
+  @test length(unique([capturing(k) for k in 1:3])) == 3
+  @test length([capturing(1)] ∪ [capturing(2)]) == 2
 end
 
 @testset "Theory-level predicates" begin
@@ -321,18 +324,20 @@ end
   )
     @test_throws InvalidRuleError macroexpand(@__MODULE__, rule)
   end
-  # The error tells how to use the terms of a segment as one argument
+  # The error tells how to pass the terms of a segment as one argument, or as a vector
   err = try
     macroexpand(@__MODULE__, :(@rule f(~~x) --> g(~x)))
   catch e
     e
   end
-  @test err isa InvalidRuleError && occursin("[~~x]", err.msg)
+  @test err isa InvalidRuleError && occursin("[~~x]", err.msg) && occursin("dynamic rule", err.msg)
   @test err.rule == "f(~(~x)) --> g(~x)" && err.source isa LineNumberNode
   # A segment variable can not be what is matched
   for rule in (:(@rule ~~xs --> g(~~xs)), :(@rule ~xs... => 0), :(@rule f(~~xs) == ~~xs), :(@capture x ~~xs))
     @test_throws InvalidRuleError macroexpand(@__MODULE__, rule)
   end
+  # A dynamic rule gets the vector of the terms, as `g(~x)` did on the right-hand side of a `-->` rule
+  @test (@rule f(~~x) => :(g($x)))(:(f(a, b))).args[2] == [:a, :b]
   r = @rule f(~~x) --> g([~~x])
   @test r(:(f(a, b))) == :(g([a, b]))
   @test inv(r)(:(g([a, b]))) == :(f(a, b))

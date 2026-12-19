@@ -1,7 +1,7 @@
 """
     RuleError <: Exception
 
-The errors about a rule, or a pattern of [`@capture`](@ref):
+The supertype of the errors about a rule, or a pattern of [`@capture`](@ref):
 
 - [`InvalidRuleError`](@ref): the rule cannot be defined.
 - [`NotInvertibleError`](@ref): `inv` cannot invert the rule.
@@ -17,7 +17,8 @@ abstract type RuleError <: Exception end
     InvalidRuleError(rule::String, source::Union{Nothing,LineNumberNode}, msg::String)
     InvalidRuleError(msg)
 
-`@rule`, `@theory` or `@capture` cannot define the rule or pattern. See [`RuleError`](@ref).
+The error thrown when `@rule`, `@theory` or `@capture` cannot define a rule or
+pattern. See [`RuleError`](@ref).
 """
 struct InvalidRuleError <: RuleError
   rule::String
@@ -28,8 +29,9 @@ end
 """
     NotInvertibleError(rule::String, source::Union{Nothing,LineNumberNode}, msg::String)
 
-`inv(rule)` has no rule to return: the rule is dynamic (`=>`), or its
-right-hand side cannot be matched. See [`isinvertible`](@ref) and [`RuleError`](@ref).
+The error thrown by `inv(rule)` when the rule cannot be inverted: it is dynamic
+(`=>`), or its right-hand side cannot be matched. See [`isinvertible`](@ref) and
+[`RuleError`](@ref).
 """
 struct NotInvertibleError <: RuleError
   rule::String
@@ -41,8 +43,9 @@ end
     UnsupportedRuleError(rule::String, source::Union{Nothing,LineNumberNode}, msg::String)
     UnsupportedRuleError(msg)
 
-E-graphs cannot use the rule. `saturate!` and `EGraphs.ematch` throw it before
-they change the e-graph. See [`RuleError`](@ref).
+The error thrown when e-graphs cannot use a rule, which still works in classical
+rewriting. `saturate!` and `EGraphs.ematch` throw it before they change the
+e-graph. See [`RuleError`](@ref).
 """
 struct UnsupportedRuleError <: RuleError
   rule::String
