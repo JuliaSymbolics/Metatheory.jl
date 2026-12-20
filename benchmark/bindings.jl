@@ -1,3 +1,8 @@
+import Pkg
+
+# CI restores package sources but not RustCall's native scratch products.
+# Pkg.instantiate skips the build when those sources are already installed.
+Pkg.build("RustCall")
 using RustCall, Statistics
 
 const CRATE = joinpath(@__DIR__, "rust")
