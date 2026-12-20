@@ -38,9 +38,7 @@ function fixture(input, budgets)
     inv(x) --> true
   end
   c = Case("control", :proof, rules, input, true, 1, 1, budgets)
-  profile = "solve"
-  payload = JSON.json(request(c, rules, profile))
-  (; c, profile, rules, payload)
+  portable_job(c, rules, "solve")
 end
 
 function exercise(job, kind)
@@ -57,6 +55,7 @@ function exercise(job, kind)
     control = rust_control(job, kind)
     d = diagnostics(p)
     if !any(t -> t.resource_limit, d.passes)
+      kind == 3 && stage_egglog(p, 2)
       @test rust_solve(p) == rust_solve(p) == d.scalar
     end
     after = diagnostics(p)
@@ -87,11 +86,30 @@ end
     end
     p = prepare(kind, job.payload)
     try
+      kind == 3 && stage_egglog(p)
       @test rust_solve(p) == 10
     finally
       finalize(p)
     end
     @test_throws RustCall.RustError rust_solve(p)
+  end
+end
+
+@testset "backoff defers all matches without a premature fixpoint" begin
+  rules = @theory x begin
+    !x --> true
+  end
+  # Four matches exceed thresholds 1 and 2. Idle bans fast-forward, and the
+  # rule can fire on the third round with threshold 4.
+  for cap in (2, 3)
+    c = Case("control", :proof, rules, :(!(!(!(!p)))), true, 1, cap, [cap])
+    job = portable_job(c, rules, "solve"; backoff = (; match_limit = 1, ban_length = 5))
+    for kind in (nothing, 0, 1, 3)
+      d, _ = exercise(job, kind)
+      pass = only(d.passes)
+      @test pass.rounds == cap
+      @test pass.proved == (cap == 3)
+    end
   end
 end
 

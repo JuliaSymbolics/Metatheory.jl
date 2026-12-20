@@ -1,7 +1,7 @@
-use crate::Request;
+use crate::{Backoff, Request};
 use ::egg::{
-    AstSize, Extractor, FromOp, Id, Language, Pattern, PatternAst, RecExpr, Rewrite, Runner,
-    SimpleScheduler, StopReason, Symbol, SymbolLang,
+    AstSize, BackoffScheduler, Extractor, FromOp, Id, Language, Pattern, PatternAst, RecExpr,
+    Rewrite, Runner, StopReason, Symbol, SymbolLang,
 };
 use serde_json::{json, Value};
 use std::{fmt, hint::black_box, str::FromStr};
@@ -133,6 +133,7 @@ pub(super) struct Recipe<L: Language> {
     goal: Option<RecExpr<L>>,
     rules: Vec<Rewrite<L, ()>>,
     budgets: Vec<usize>,
+    backoff: Backoff,
     node_limit: usize,
     goal_hook: bool,
 }
@@ -181,6 +182,7 @@ impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L
             goal,
             rules,
             budgets: req.budgets.clone(),
+            backoff: req.backoff,
             node_limit: req.node_limit,
             goal_hook: req.profile == "solve" && req.goal.is_some(),
         })
@@ -199,8 +201,11 @@ impl<L: Language + fmt::Display + 'static> Recipe<L> {
         let mut previous = None;
         for (pass, &cap) in self.budgets.iter().enumerate() {
             let seed = previous.as_ref().map_or(&self.input, |(term, _)| term);
+            let scheduler = BackoffScheduler::default()
+                .with_initial_match_limit(self.backoff.match_limit)
+                .with_ban_length(self.backoff.ban_length);
             let mut runner = Runner::default()
-                .with_scheduler(SimpleScheduler)
+                .with_scheduler(scheduler)
                 .with_iter_limit(cap)
                 .with_node_limit(self.node_limit)
                 .with_expr(seed);

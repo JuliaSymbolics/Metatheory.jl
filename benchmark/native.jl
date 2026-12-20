@@ -18,19 +18,18 @@ function add!(s::EGraphSize, g::EGraph, iterations = 0)
   s
 end
 
-native_params(timeout, match_limit) = SaturationParams(
-  timeout = timeout, enodelimit = 15000, eclasslimit = 15000,
-  scheduler = Schedulers.BackoffScheduler,
-  schedulerparams = (; match_limit, ban_length = 5), timer = false)
+backoff_params(timeout, schedulerparams, enodelimit = 15_000) = SaturationParams(;
+  timeout, enodelimit, eclasslimit = 15_000, scheduler = Schedulers.BackoffScheduler,
+  schedulerparams, timer = false)
 
 function simplify(ex, theory, timeout)
   g = EGraph(ex)
-  report = saturate!(g, theory, native_params(timeout, 1000))
+  report = saturate!(g, theory, backoff_params(timeout, backoff_settings(false)))
   extract!(g, astsize), add!(EGraphSize(), g, report.iterations), nothing
 end
 
 function prove(t, ex, steps, timeout)
-  params = native_params(timeout, 6000)
+  params = backoff_params(timeout, backoff_settings(true))
   size = EGraphSize()
   proved = false
   for _ in 1:steps
@@ -81,7 +80,8 @@ function native_check(c, result)
   (; ok, size, proved, answer = string(answer))
 end
 
-trial_for(f) = @benchmarkable $f() evals=1 samples=101 seconds=1.0
+trial_for(f, prepare_sample = nothing) =
+  @benchmarkable $f() setup=(isnothing($prepare_sample) || $prepare_sample()) evals=1 samples=101 seconds=1.0
 
 function native_suite(records)
   suite = BenchmarkGroup()

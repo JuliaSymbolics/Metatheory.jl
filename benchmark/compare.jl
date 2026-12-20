@@ -112,7 +112,8 @@ function portable(id, theory)
   out
 end
 
-function request(c, rules, profile; budgets = c.budgets)
+function request(job; budgets = job.c.budgets)
+  (; c, profile, rules, backoff) = job
   leaves = Set{String}()
   input = render(c.input, false, leaves)
   goal = c.kind == :proof ? render(true, false, leaves) : nothing
@@ -126,8 +127,13 @@ function request(c, rules, profile; budgets = c.budgets)
     println(decl, "(rewrite ", render(rule.left, true), ' ', render(rule.right, true), " :name \"r$i\")")
   end
   seed = "(set (BenchRoot) $(render(c.input, true)))\n" * (isnothing(goal) ? "" : "(Bt)\n")
-  (; id = c.id, profile, budgets, node_limit = node_limit(profile), input, goal,
+  (; id = c.id, profile, budgets, backoff, node_limit = node_limit(profile), input, goal,
      rules = pairs, declarations = String(take!(decl)), seed)
+end
+
+function portable_job(c, rules, profile; backoff = backoff_settings(c.kind == :proof))
+  job = (; c, profile, rules, backoff)
+  (; job..., payload = JSON.json(request(job)))
 end
 
 function tree_cost(x)
@@ -178,8 +184,7 @@ function workload(inputs)
       continue
     end
     for profile in profiles(c)
-      payload = JSON.json(request(c, rules, profile))
-      push!(jobs, (; c, profile, rules, payload))
+      push!(jobs, portable_job(c, rules, profile))
     end
   end
   sources = source_identity()

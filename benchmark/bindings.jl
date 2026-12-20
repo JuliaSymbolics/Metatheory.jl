@@ -10,6 +10,7 @@ const measure_ns = RC.measure_ns
 const RUST_KINDS = ("egg-sym" => 0, "egg-custom" => 1, "egglog" => 3)
 
 prepare(kind, payload) = RustCall.unwrap(RC.Prepared(UInt64(kind), Vector{UInt8}(codeunits(payload))))
+stage_egglog(p, n = 1) = RustCall.unwrap(RC.stage_egglog(p, UInt64(n)))
 rust_solve(p) = RustCall.unwrap(solve_case(p))
 diagnostics(p) = JSON.parse(RustCall.unwrap(RC.diagnostics(p)))
 
@@ -23,10 +24,10 @@ function with_prepared(f, kind, payload)
 end
 
 function same_trace(c, cold, prepared)
-  prime = first(prepared.passes).priming
-  prime.before == prime.after == prime.matches == 0 && !prime.updated || return false
   cold.scalar == prepared.scalar && length(cold.passes) == length(prepared.passes) || return false
   for (i, (a, b)) in enumerate(zip(cold.passes, prepared.passes))
+    prime = b.priming
+    prime.before == prime.after == prime.matches == 0 && !prime.updated || return false
     for key in (:initial_tuples, :initial_proved, :seed, :steps, :rounds, :stop, :resource_limit, :proved, :cost)
       getproperty(a, key) == getproperty(b, key) || return false
     end
@@ -48,12 +49,13 @@ end
 
 function rust_control(job, kind)
   job.profile == "fixed-2" || return nothing
-  payload = JSON.json(request(job.c, job.rules, job.profile; budgets = [1]))
+  payload = JSON.json(request(job; budgets = [1]))
   with_prepared(diagnostics, kind, payload)
 end
 
-function paired_clocks(p)
+function paired_clocks(p, kind)
   function pair(n)
+    kind == 3 && stage_egglog(p, n)
     start = time_ns()
     inner = RustCall.unwrap(measure_ns(p, UInt64(n)))
     outer = time_ns() - start
@@ -75,11 +77,13 @@ function rust_trial(job, kind, p, cold, save)
   status = before.parity ? check_solve(job, before.trace, control) : "incompatible"
   status == "ok" || return result(status, (; before, control))
   f = () -> rust_solve(p)
+  setup = kind == 3 ? () -> stage_egglog(p) : nothing
+  isnothing(setup) || setup()
   f() == before.trace.scalar || error("Rust warmup mismatch")
-  save(BenchmarkTools.run(trial_for(f)))
+  save(BenchmarkTools.run(trial_for(f, setup)))
   after = rust_trace(job, p, cold)
   status = after.parity ? check_solve(job, after.trace, control) : "incompatible"
-  clocks = job.profile == "fixed-2" ? paired_clocks(p) : nothing
+  clocks = job.profile == "fixed-2" ? paired_clocks(p, kind) : nothing
   result(status, (; before, after, control, clocks))
 end
 

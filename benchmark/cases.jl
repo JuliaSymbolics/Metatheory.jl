@@ -96,6 +96,7 @@ end
 
 profiles(c) = isempty(c.budgets) ? () : c.input === DEMORGAN ? ("fixed-2", "solve") : ("solve",)
 
-# Simple scheduling takes egg past 104k nodes in round six of calculational Frege.
-# Share the safety guard across MT and both egg variants, not the native regressions.
-node_limit(profile) = profile == "solve" ? 125_000 : 15_000
+backoff_settings(proof) = (; match_limit = proof ? 6_000 : 1_000, ban_length = 5)
+
+# Backoff still takes egg just past 15k memo entries before the Frege restart.
+node_limit(profile) = profile == "solve" ? 20_000 : 15_000
