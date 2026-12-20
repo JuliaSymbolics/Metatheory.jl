@@ -153,7 +153,7 @@ function render_report(io, report)
   println(io, "### Benchmark Results\n")
   println(io, "Base `$(shortsha(report.base))` · Head `$(shortsha(report.head))` · ", report.link)
   println(io, "\nWarm Julia calls, median per solve including RustCall. Prepared egglog excludes plan preparation. ",
-          "Portable cases use per-rule exponential backoff (1,000 math or 6,000 proof matches; initial ban 5 rounds). ",
+          "Portable cases use exponential backoff per rule (1,000 matches for math, 6,000 for proofs, initial ban of 5 rounds). ",
           "Ratios divide MT base or the listed engine time by MT head time. Above 1× means MT head is faster. ",
           "Allocations are Julia-only. ",
           "See the run artifact for samples, quartiles, stops and traces.")
