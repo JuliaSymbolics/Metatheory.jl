@@ -187,5 +187,4 @@ julia --project=benchmark -e 'include("benchmark/ci/report.jl"); verify_results(
 This checks the summary against the saved evidence. It does not rerun the
 benchmarks or mean that every row passed.
 
-See the [glossary](../GLOSSARY.md) for benchmark terms and the
-[project architecture](../ARCHITECTURE.md) for the rest of Metatheory.
+See the [project architecture](../ARCHITECTURE.md) for the rest of Metatheory.
