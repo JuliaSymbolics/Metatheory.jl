@@ -105,8 +105,7 @@ impl LogCase {
         };
         if name != SORT
             || variants.iter().any(|v| {
-                v.types.len() > 2
-                    || v.types.iter().any(|t| t != SORT)
+                v.types.iter().any(|t| t != SORT)
                     || v.cost.unwrap_or(1) != 1
                     || v.unextractable
             })
@@ -269,9 +268,11 @@ impl LogCase {
                             ),
                         ),
                         _ => {
-                            return Err(Error::ExtractError(
-                                "unsupported restart constructor arity".into(),
-                            ))
+                            let args = children
+                                .iter()
+                                .map(|&id| values[id].ok_or_else(missing))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            state.add(name, RawValues(args))
                         }
                     }?;
                     values[id] = Some(value);

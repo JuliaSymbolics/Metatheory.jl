@@ -1,4 +1,21 @@
-include("compare.jl")
+function tree_cost(x)
+  x isa Expr || return 1
+  cost = 1
+  for i in (x.head === :call ? 2 : 1):length(x.args)
+    cost += tree_cost(x.args[i])
+  end
+  cost
+end
+
+function oracle(c, answer, cost, proved)
+  cost == tree_cost(answer) || return false
+  proved === (c.kind == :proof) || return false
+  # The registered sum accepts reassociation, but must still be a binary tree.
+  if c.normalize !== identity
+    cost == tree_cost(Metatheory.EGraphs.preprocess(c.expected)) || return false
+  end
+  accepts(c, answer)
+end
 
 # A round here is a reported search/apply/rebuild iteration. MT can satisfy a
 # native goal during application; fixed-2 deliberately installs no such goal.
@@ -16,7 +33,7 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
     if !(poll && initial_proved)
       params = backoff_params(cap, job.backoff, node_limit(job.profile))
       poll && (params.goal = reached)
-      report = saturate!(g, job.rules, params)
+      report = saturate!(g, job.mt_rules, params)
       stop, rounds = report.reason, report.iterations
     end
     proved = proof && reached(g)
@@ -26,7 +43,8 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
     resource_limit = stop in (:eclasslimit, :enodelimit, :timelimit)
     if !isnothing(passes)
       partial = stop == :enodelimit
-      push!(passes, (; seed = render(ex), initial_proved, proved, answer = render(answer),
+      push!(passes, (; seed = render(ground_term(ex; seed = true)), initial_proved, proved,
+                      answer = render(ground_term(answer)),
                       cost, rounds = rounds - partial, partial, stop = string(stop), resource_limit,
                       nodes = length(g.memo), classes = length(g.classes)))
     elseif resource_limit
@@ -49,10 +67,10 @@ function check_solve(job, d, control = nothing)
   p = last(d.passes)
   any(t -> t.resource_limit, d.passes) && return "resource_limit"
   length(d.passes) <= length(c.budgets) || return "error"
-  seed = c.input
+  seed = decode(job.problem, render(job.problem.input))
   for (i, pass) in enumerate(d.passes)
-    isequal(decode(pass.seed), seed) && 0 <= pass.rounds <= c.budgets[i] || return "error"
-    seed = decode(pass.answer)
+    same_term(decode(job.problem, pass.seed), seed) && 0 <= pass.rounds <= c.budgets[i] || return "error"
+    seed = decode(job.problem, pass.answer)
     pass.cost == tree_cost(seed) || return "wrong_answer"
   end
   if job.profile == "fixed-2"
@@ -64,24 +82,20 @@ function check_solve(job, d, control = nothing)
   oracle(c, seed, p.cost, p.proved) && d.scalar == 2p.cost + p.proved ? "ok" : "wrong_answer"
 end
 
-result(status, diagnostics) = (; status, oracle = status == "ok", diagnostics)
-
-function measure_native(c, save)
-  f = native_call(c)
-  check = native_check(c, f())
-  check.ok || return result("wrong_answer", check)
-  save(BenchmarkTools.run(trial_for(f)))
-  result("ok", check)
-end
-
-function measure_mt(job, save)
-  control = job.profile == "fixed-2" ? mt_diagnostics(job, [1]) : nothing
-  trace = mt_diagnostics(job)
-  status = check_solve(job, trace, control)
-  if status == "ok"
-    f = () -> mt_solve(job)
-    f() == trace.scalar || error("MT warmup mismatch")
-    save(BenchmarkTools.run(trial_for(f)))
+function same_trace(job, cold, prepared)
+  cold.scalar == prepared.scalar && length(cold.passes) == length(prepared.passes) || return false
+  for (i, (a, b)) in enumerate(zip(cold.passes, prepared.passes))
+    prime = b.priming
+    prime.before == prime.after == prime.matches == 0 && !prime.updated || return false
+    for key in (:initial_tuples, :initial_proved, :steps, :rounds, :stop, :resource_limit, :proved, :cost)
+      getproperty(a, key) == getproperty(b, key) || return false
+    end
+    same_term(decode(job.problem, a.seed), decode(job.problem, b.seed)) || return false
+    if job.c.kind == :math && i == length(cold.passes)
+      all(p -> oracle(job.c, decode(job.problem, p.answer), p.cost, p.proved), (a, b)) || return false
+    else
+      same_term(decode(job.problem, a.answer), decode(job.problem, b.answer)) || return false
+    end
   end
-  result(status, (; trace, control))
+  true
 end

@@ -6,25 +6,8 @@ use ::egg::{
 use serde_json::{json, Value};
 use std::{fmt, hint::black_box, str::FromStr};
 
-::egg::define_language! {
-    pub(super) enum Custom {
-        "Add" = Add([Id; 2]),
-        "And" = And([Id; 2]),
-        "Eq" = Eq([Id; 2]),
-        "Imp" = Imp([Id; 2]),
-        "Inv" = Inv([Id; 1]),
-        "Mul" = Mul([Id; 2]),
-        "Ne" = Ne([Id; 2]),
-        "Neg" = Neg([Id; 1]),
-        "Not" = Not([Id; 1]),
-        "Or" = Or([Id; 2]),
-        "Pow" = Pow([Id; 2]),
-        "Sub" = Sub([Id; 2]),
-        "Bt" = Bt,
-        "Bf" = Bf,
-        Leaf(LeafToken),
-    }
-}
+// Julia emits the fixed-arity grammar into the temporary crate before binding.
+include!("language.rs");
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct LeafToken(Symbol);
@@ -33,15 +16,16 @@ impl FromStr for LeafToken {
     type Err = ();
 
     fn from_str(token: &str) -> Result<Self, Self::Err> {
-        // A malformed nullary Sub must not fall through to the symbol namespace.
-        let valid = if token == "Sub" {
-            false
-        } else if let Some(symbol) = token.strip_prefix('S') {
-            symbol.bytes().all(|b| b.is_ascii_alphanumeric())
+        let valid = if let Some(symbol) = token.strip_prefix('S') {
+            symbol.len() % 2 == 0
+                && symbol
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         } else if let Some(number) = token.strip_prefix('N') {
             let negative = number.strip_prefix('m');
             let digits = negative.unwrap_or(number);
-            digits.bytes().all(|b| b.is_ascii_digit())
+            (number == "0" || !digits.starts_with('0'))
+                && digits.bytes().all(|b| b.is_ascii_digit())
                 && digits
                     .parse::<u64>()
                     .is_ok_and(|n| n <= i64::MAX as u64 + u64::from(negative.is_some()))
@@ -60,24 +44,7 @@ impl fmt::Display for LeafToken {
 
 impl From<Custom> for SymbolLang {
     fn from(node: Custom) -> Self {
-        use Custom::*;
-        match node {
-            Add(ids) => Self::new("Add", ids.into()),
-            And(ids) => Self::new("And", ids.into()),
-            Eq(ids) => Self::new("Eq", ids.into()),
-            Imp(ids) => Self::new("Imp", ids.into()),
-            Inv(ids) => Self::new("Inv", ids.into()),
-            Mul(ids) => Self::new("Mul", ids.into()),
-            Ne(ids) => Self::new("Ne", ids.into()),
-            Neg(ids) => Self::new("Neg", ids.into()),
-            Not(ids) => Self::new("Not", ids.into()),
-            Or(ids) => Self::new("Or", ids.into()),
-            Pow(ids) => Self::new("Pow", ids.into()),
-            Sub(ids) => Self::new("Sub", ids.into()),
-            Bt => Self::leaf("Bt"),
-            Bf => Self::leaf("Bf"),
-            Leaf(LeafToken(symbol)) => Self::leaf(symbol),
-        }
+        Self::new(node.to_string(), node.children().to_vec())
     }
 }
 

@@ -1,12 +1,18 @@
-using Test
-include("../run.jl")
-include("../report.jl")
-include("../solve.jl")
+using Test, Metatheory
+import Pkg
 
-const inputs = freeze_inputs()
+const native_group = include("../benchmarks.jl")
+include("../run.jl")
+include("../ci/report.jl")
+include("../ci/suite.jl")
+
+const inputs = B.freeze_inputs()
 const suite = workload(inputs)
 include("native.jl")
 include("driver.jl")
 include("report.jl")
-include("../bindings.jl")
+include("portable.jl")
+
+Pkg.build("RustCall")
+import RustCall
 include("engines.jl")

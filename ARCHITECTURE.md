@@ -1,3 +1,9 @@
+## Benchmarks
+
+Start with the [local Julia examples and architecture](benchmark/README.md).
+The benchmark library infers the portable language from Julia theories and inputs.
+`benchmark/ci/` runs the same checked trials across isolated revisions and publishes evidence.
+
 # Code Structure in `src/`
 
 ## Patterns Module

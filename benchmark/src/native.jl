@@ -1,6 +1,3 @@
-using BenchmarkTools
-include("cases.jl")
-
 # Native regression rows retain graph-size accounting inside the solve.
 mutable struct EGraphSize
   n_classes::Int
@@ -56,7 +53,7 @@ function bench_while_superinterpreter(expr, expected, timeout)
 end
 
 function native_call(c)
-  x, t, n, cap, expected = c.input, c.theory, c.passes, c.timeout, c.oracle
+  x, t, n, cap, expected = c.input, c.theory, c.passes, c.timeout, c.expected
   c.kind == :constructor && return () -> EGraph()
   c.kind == :addexpr && return () -> EGraph(x)
   c.kind == :rewrite && return () -> rewrite(x, t)
@@ -68,20 +65,16 @@ end
 
 function native_check(c, result)
   if c.kind == :rewrite
-    return (ok = isequal(result, c.oracle), answer = flatten_input(result))
+    return (ok = accepts(c, result), answer = flatten_input(result))
   elseif result isa EGraph
     size = add!(EGraphSize(), result)
     ok = c.kind == :constructor ? size.n_memo == 0 : !isempty(result[result.root].nodes)
     return (; ok, size)
   end
   answer, size, proved = result
-  ok = c.kind == :math ? isequal(postprocess_maths(answer), c.oracle) :
-                        proved && answer === c.oracle
+  ok = (c.kind == :math || proved) && accepts(c, answer)
   (; ok, size, proved, answer = string(answer))
 end
-
-trial_for(f, prepare_sample = nothing) =
-  @benchmarkable $f() setup=(isnothing($prepare_sample) || $prepare_sample()) evals=1 samples=101 seconds=1.0
 
 function native_suite(records)
   suite = BenchmarkGroup()
