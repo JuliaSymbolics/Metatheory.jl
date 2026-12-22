@@ -1,3 +1,9 @@
+//! Run Julia's egglog declarations and seed without using the egg grammar.
+//!
+//! `Prepared` stages fresh passes before timing. Each solve inserts its input,
+//! steps the rules and extracts an answer. Julia compares cold and prepared
+//! traces to check that preparing the queries did not change the search.
+
 use ::egglog::{
     api::RawValues,
     ast::{Action, Command, Expr},
@@ -14,8 +20,9 @@ const ROOT: &str = "BenchRoot";
 const GOAL: &str = "Bt";
 const SORT: &str = "T";
 
-// egglog retains unchosen tuples across semi-naive steps. Suppress both firing
-// and new queries while a rule is banned, then retry with a doubled threshold.
+/// Defer all matches of an overfull rule. Egglog retains unchosen tuples
+/// between steps, so suspend queries as well as firing, then retry with a
+/// doubled threshold. A pending retry prevents an idle round ending the search.
 #[derive(Clone)]
 struct LogBackoff {
     initial: Backoff,
@@ -68,6 +75,8 @@ struct Priming {
     updated: bool,
 }
 
+/// A single-use graph with its own scheduler. Prepared passes also record
+/// how long planning took and whether the empty graph stayed empty.
 struct Pass {
     graph: EGraph,
     scheduler: SchedulerId,
@@ -75,6 +84,8 @@ struct Pass {
     priming: Option<Priming>,
 }
 
+/// Reusable declarations and input plus single-use sets of passes.
+/// Cold and prepared cases differ in whether queries run once before insertion.
 pub(super) struct LogCase {
     empty: EGraph,
     seed: (TermDag, TermId),
@@ -88,6 +99,9 @@ pub(super) struct LogCase {
 }
 
 impl LogCase {
+    /// Install a unit-cost datatype, the root function and ordered named
+    /// rewrites without adding facts. Check the seed's root and optional
+    /// `Bt` proof goal, saving the input as a term DAG for timed insertion.
     pub(super) fn new(req: &Request, prepared: bool) -> Result<Self, String> {
         let mut empty = EGraph::new(1);
         empty.set_strict_mode(true);
@@ -168,9 +182,10 @@ impl LogCase {
         })
     }
 
-    // In egglog 3.0, cloning an installed scheduler copies the query callback
-    // separately from its match buffer. Clone first, then prime each pass on
-    // the graph it will run on. BenchmarkTools setup excludes plan construction.
+    /// Clone the empty graph before installing its scheduler. In egglog 3.0,
+    /// cloning an installed scheduler copies the query callback separately
+    /// from its match buffer. Prime prepared queries on their final graph
+    /// outside the clock and reject any facts, matches or updates.
     fn prepare_pass(&self) -> Result<Pass, String> {
         let mut graph = self.empty.clone();
         let scheduler = graph.add_scheduler(Box::new(LogBackoff {
@@ -206,6 +221,8 @@ impl LogCase {
         Ok(pass)
     }
 
+    /// Reserve one fresh pass per budget for each of `n` solves. Reject
+    /// unused staged solves so samples cannot silently share prior setup.
     pub(super) fn stage(&mut self, n: u64) -> Result<(), String> {
         if !self.staged.is_empty() {
             return Err("egglog has unused staged solves".into());
@@ -240,9 +257,11 @@ impl LogCase {
         })
     }
 
+    /// Insert only constructors reachable from the chosen root, not every
+    /// node in an extracted DAG. Build children before parents, preserving
+    /// sharing and argument order on restart. Set `BenchRoot` and, for proofs,
+    /// insert the goal separately.
     fn insert(&self, graph: &mut EGraph, dag: &TermDag, best: TermId) -> Result<(), Error> {
-        // Extracted DAGs can contain nodes outside the selected term. Only
-        // insert reachable constructors and preserve their sharing.
         graph.update(|mut state| {
             let mut values = vec![None; dag.size()];
             let mut pending = vec![(best, false)];
@@ -293,6 +312,13 @@ impl LogCase {
         })
     }
 
+    /// Consume one staged set of passes. Step up to each round cap, stopping
+    /// at a fixpoint or, outside the control, on proof. Egglog has no native
+    /// counterpart to egg's node cap. Extract the smallest term and use it
+    /// for the next pass only if the proof still needs a restart.
+    ///
+    /// Return the cost and proof bit. When requested, record each step and
+    /// the priming evidence for the cold-versus-prepared check.
     pub(super) fn solve(&mut self, mut trace: Option<&mut Vec<Json>>) -> Result<u64, String> {
         let graphs = self.staged.pop().ok_or("egglog solve was not staged")?;
         let poll_goal = self.goal && self.bounded;
@@ -376,7 +402,6 @@ impl LogCase {
                     "cost": cost,
                     "rounds": rounds,
                     "stop": stop,
-                    // Native egglog rule stepping has no resource-cap stop.
                     "resource_limit": false,
                     "steps": steps,
                     "plan_ns": plan_ns,

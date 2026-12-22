@@ -1,3 +1,6 @@
+# Included by runtests.jl. Exercise checkout selection and real freeze workers:
+# a changed candidate must not replace the base suite or load the wrong package.
+
 @testset "frozen harness versus candidate" begin
   root = realpath(joinpath(@__DIR__, "..", ".."))
   harness = joinpath(root, "benchmark")

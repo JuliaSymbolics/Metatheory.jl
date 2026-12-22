@@ -1,3 +1,7 @@
+# Run with `julia --startup-file=no --project=benchmark benchmark/test/runtests.jl`.
+# Share one native group, frozen inputs and workload across the included tests.
+# Load RustCall only after the Julia-only contracts have run.
+
 using Test, Metatheory
 import Pkg
 

@@ -1,3 +1,9 @@
+//! Run the same egg search with two ways of storing expressions.
+//!
+//! `Prepared` builds a recipe from Julia's request. Both representations parse
+//! through the fixed-arity grammar Julia writes into the temporary crate. The
+//! solver returns a cost and proof bit, with optional evidence for Julia.
+
 use crate::{Backoff, Request};
 use ::egg::{
     AstSize, BackoffScheduler, Extractor, FromOp, Id, Language, Pattern, PatternAst, RecExpr,
@@ -6,9 +12,11 @@ use ::egg::{
 use serde_json::{json, Value};
 use std::{fmt, hint::black_box, str::FromStr};
 
-// Julia emits the fixed-arity grammar into the temporary crate before binding.
 include!("language.rs");
 
+/// A symbol or integer leaf shared by all generated grammars. Accept only
+/// hex byte pairs after `S` or a canonical signed 64-bit integer after `N`
+/// (`m` marks a negative sign). Unknown operators cannot fall back to symbols.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct LeafToken(Symbol);
 
@@ -48,7 +56,9 @@ impl From<Custom> for SymbolLang {
     }
 }
 
-// egg's S-expression reader accepts a valid prefix; require the entire portable term.
+/// Parse one whole portable expression, allowing `?v` followed by digits only
+/// in patterns. Check tokens and balanced grouping first: egg's reader can
+/// accept a valid prefix. The generated grammar checks names and arities.
 fn parse<L: FromOp>(text: &str, pattern: bool) -> Result<RecExpr<L>, String>
 where
     L::Error: fmt::Display,
@@ -93,6 +103,8 @@ where
     text.parse::<RecExpr<L>>().map_err(|e| e.to_string())
 }
 
+/// Parsed seed, optional goal, ordered rewrites and limits reused across solves.
+/// `L` chooses the stored node representation, not a different set of rules.
 pub(super) struct Recipe<L: Language> {
     id: String,
     input_text: String,
@@ -106,8 +118,10 @@ pub(super) struct Recipe<L: Language> {
 }
 
 impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L> {
+    /// Parse terms and patterns as `Custom` before converting them to `L`.
+    /// This gives `SymbolLang` the same arity checks and preserves pattern
+    /// variables. Enable early goal checks for proofs outside the control.
     pub(super) fn new(req: &Request) -> Result<Self, String> {
-        // Both engines use the strict Custom grammar; only their stored nodes differ.
         let expr = |text: &str| {
             parse::<Custom>(text, false).map(|ast| ast.into_iter().map(L::from).collect())
         };
@@ -164,6 +178,13 @@ fn reached<L: Language>(runner: &Runner<L, ()>) -> bool {
 }
 
 impl<L: Language + fmt::Display + 'static> Recipe<L> {
+    /// Start a fresh runner and backoff scheduler for each pass, with the
+    /// request's node limit and that pass's round cap. Extract by tree size;
+    /// only an unproved goal can restart from the extracted expression.
+    ///
+    /// Diagnostics record resource stops and distinguish partial iterations
+    /// from completed rounds. A timed solve returns an error on a resource
+    /// stop rather than scoring an incomplete search.
     pub(super) fn solve(&self, mut trace: Option<&mut Vec<Value>>) -> Result<u64, String> {
         let mut previous = None;
         for (pass, &cap) in self.budgets.iter().enumerate() {

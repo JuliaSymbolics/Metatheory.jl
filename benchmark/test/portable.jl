@@ -1,3 +1,12 @@
+# Included by runtests.jl. Check structural translation, typed round trips,
+# unsupported cases and answer validation before building Rust bindings.
+
+"""
+    fixture(rules, input; expected = true, budgets = [1])
+
+Make a local case for translation and engine tests without adding it to the
+registry. By default it asks for a proof in one round.
+"""
 fixture(rules, input; expected = true, budgets = [1]) =
   B.problem("fixture", rules, input; expected, budgets)
 

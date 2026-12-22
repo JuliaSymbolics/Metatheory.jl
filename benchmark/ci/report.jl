@@ -1,3 +1,6 @@
+# The driver and downloaded-artifact reader use the same row checks. Only
+# compatible, verified trials contribute medians and ratios to the PR table.
+
 using BenchmarkTools, JSON, Printf, SHA, Statistics
 
 const RUST_ENGINES = ("egg-sym", "egg-custom", "egglog")
@@ -34,6 +37,15 @@ function statistics(t::BenchmarkTools.Trial)
      julia_allocs = t.allocs, julia_bytes = t.memory)
 end
 
+"""
+    validate_row(key, r, dir, stem)
+
+Check the row identity, run, status and oracle against the expected key.
+Keep failed rows as diagnostics only. For a success, verify the raw trial's
+hash, load its samples and compute the statistics rather than trusting a
+reported time. Reject empty, nonpositive or nonfinite samples and trials
+with more or fewer than one evaluation per sample.
+"""
 function validate_row(key, r, dir, stem)
   rowkey(r) == rowkey(key) && r.run_id == key.run_id || error("stale row identity")
   r.status in STATUSES || error("unknown status")
@@ -47,6 +59,13 @@ function validate_row(key, r, dir, stem)
   (; info..., raw, raw_sha = r.raw_sha, statistics(t)...)
 end
 
+"""
+    collect_rows(dir, keys, failures)
+
+Return rows in expected order plus evidence errors. A missing file gets its
+worker's failure status or `"error"`, never a time. Flag unexpected, stale,
+duplicate or malformed evidence without discarding unrelated valid rows.
+"""
 function collect_rows(dir, keys, failures)
   allunique(rowkey, keys) || error("duplicate expected key")
   files = filter(f -> endswith(f, ".row.json"), readdir(dir))
@@ -87,6 +106,14 @@ function collect_rows(dir, keys, failures)
 end
 
 valid(r) = r.status == "ok" && r.oracle === true && isfinite(r.median_ns) && r.median_ns > 0
+
+"""
+    matched_ratio(reference, head)
+
+Divide the MT base or Rust median by the MT head median. Return `nothing`
+unless both rows passed and agree on run, suite digest, case, profile and
+timing scope. Rust can only be paired with a portable warm call.
+"""
 function matched_ratio(reference, head)
   valid(reference) && valid(head) && head.role == "head" && head.engine_variant == "MT" || return nothing
   base = reference.role == "base" && reference.engine_variant == "MT"
@@ -149,6 +176,13 @@ function table(io, rows, profile, candidate)
   end
 end
 
+"""
+    render_report(io, report)
+
+Write the PR Markdown tables to `io` for the comparison and any head-only
+candidate. Separate native regressions, two-round controls and bounded solves.
+Show failure statuses instead of times and a dash for unavailable ratios.
+"""
 function render_report(io, report)
   println(io, "### Benchmark Results\n")
   println(io, "Base `$(shortsha(report.base))` · Head `$(shortsha(report.head))` · ", report.link)
@@ -172,8 +206,16 @@ function render_report(io, report)
   end
 end
 
-# Recheck downloaded artifacts with the same reader as the driver, including
-# raw samples rather than trusting summary medians.
+"""
+    verify_results(out)
+
+Recheck a downloaded artifact rooted at `out`. Verify frozen and request
+hashes, rebuild the expected rows from their files and raw trials, and compare
+them with `results.json`. Return the report or throw on inconsistent evidence.
+
+This does not rerun benchmarks. An accurate report can include failed rows;
+successful verification alone does not mean every engine passed.
+"""
 function verify_results(out)
   report = JSON.parsefile(joinpath(out, "results.json"))
   for section in report.sections
@@ -194,6 +236,14 @@ function verify_results(out)
   report
 end
 
+"""
+    expected_keys(frozen, name, meta, suite_sha)
+
+Enumerate every required row for a frozen section in file-number order.
+The comparison needs base and head MT; a candidate needs only head MT.
+Both need all three Rust variants for each portable job. Keep roles distinct
+even when the checkouts have the same revision.
+"""
 function expected_keys(frozen, name, meta, suite_sha)
   keys = name == "candidate" ? [] : expected(frozen, "base", meta.base, meta.run_id)
   append!(keys, expected(frozen, "head", meta.head, meta.run_id))

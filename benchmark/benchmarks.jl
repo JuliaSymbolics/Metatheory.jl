@@ -1,7 +1,20 @@
+# Run `julia --project=benchmark benchmark/benchmarks.jl CASE_ID` for a comparison.
+# BenchmarkTools users include this file instead to get the MT-only suite.
+
 include("src/Benchmarks.jl")
 using .Benchmarks: compare
 using Printf, Statistics
 
+"""
+    main(id)
+
+Print the median nanoseconds per solve for each run of portable case `id`.
+Print a status instead of a failed time. With a valid MT trial, each competitor's
+ratio is its median divided by MT's; above 1× means MT was faster.
+
+Return `true` if every run passed its checks. The command exits with status 1
+on `false`.
+"""
 function main(id)
   rows = compare(id)
   mt = rows["MT"].trial
@@ -24,5 +37,12 @@ if abspath(PROGRAM_FILE) == @__FILE__
   main(only(ARGS)) || exit(1)
 else
   const SUITE = Benchmarks.native_suite(Benchmarks.cases(Benchmarks.freeze_inputs()))
+  @doc """
+      SUITE
+
+  The native MT `BenchmarkGroup` returned by including `benchmark/benchmarks.jl`.
+  Select a regression by group and case, e.g. `SUITE["egraph"]["constructor"]`.
+  Building this group does not load Rust bindings.
+  """ SUITE
   SUITE
 end

@@ -1,7 +1,18 @@
+# benchmark/worker.jl checks the checkout paths before loading this file.
+# Each process freezes one workload or writes its own rows for the driver.
+
 import Pkg
 include("suite.jl")
 include("report.jl")
 
+"""
+    freeze(out)
+
+Save the suite's inputs, token legend, case inventory and content hashes in
+`frozen.json` alongside one `request-N.json` per portable job. The other
+workers can now check that they reconstructed the same work without loading
+Rust during the freeze.
+"""
 function freeze(out)
   inputs = B.freeze_inputs()
   w = workload(inputs)
@@ -15,6 +26,13 @@ function freeze(out)
   write(joinpath(out, "frozen.json"), JSON.json(frozen))
 end
 
+"""
+    measure_row(w, key, rc)
+
+Run the native case or portable job identified by `key` using the local trial
+functions. Rust rows use bindings `rc`. An unsupported translation returns
+its reason without a trial so other cases can still run.
+"""
 function measure_row(w, key, rc)
   if key.profile == "native"
     c = only(c for c in w.records if c.id == key.case_id)
@@ -27,6 +45,14 @@ function measure_row(w, key, rc)
   B.measure_rust(rc, job, kind)
 end
 
+"""
+    measure(dir, role, w, keys, rc = nothing)
+
+Write this role's numbered rows in the order given by `keys`. Save each
+successful raw trial and its hash. Publish the row by renaming a temporary
+file so an interrupted worker leaves complete earlier rows. Record exceptions
+as unscored errors and continue to the next case.
+"""
 function measure(dir, role, w, keys, rc = nothing)
   for (i, key) in enumerate(keys)
     key.role == role || continue
@@ -54,6 +80,14 @@ function measure(dir, role, w, keys, rc = nothing)
   end
 end
 
+"""
+    run_worker(mode, role, dir)
+
+Freeze the workload or measure the `"mt"` or `"rust"` rows assigned to `role`.
+Before timing, rebuild the workload from saved inputs and compare its digest,
+generated grammar hash and each request hash with the frozen files. A mismatch
+aborts the worker. Only the Rust worker builds and loads RustCall.
+"""
 function run_worker(mode, role, dir)
   mode == "freeze" && return freeze(dir)
   mode in ("mt", "rust") || error("unknown worker mode")

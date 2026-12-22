@@ -1,4 +1,12 @@
-# Native regression rows retain graph-size accounting inside the solve.
+# BenchmarkTools and the MT worker use these native calls for regressions.
+# Unlike the cross-engine trials, native solves count graph sizes on the clock.
+
+"""
+    EGraphSize()
+
+Start empty counters for classes, nodes, memo entries and iterations. Each
+completed pass adds its own graph totals, not just the size of the final graph.
+"""
 mutable struct EGraphSize
   n_classes::Int
   n_nodes::Int
@@ -15,16 +23,37 @@ function add!(s::EGraphSize, g::EGraph, iterations = 0)
   s
 end
 
+"""
+    backoff_params(timeout, schedulerparams, enodelimit = 15_000)
+
+Configure MT's backoff scheduler for at most `timeout` iterations. Native and
+portable calls on this path both cap classes at 15,000, independently of the
+node limit. Disable MT's internal timer during measurement.
+"""
 backoff_params(timeout, schedulerparams, enodelimit = 15_000) = SaturationParams(;
   timeout, enodelimit, eclasslimit = 15_000, scheduler = Schedulers.BackoffScheduler,
   schedulerparams, timer = false)
 
+"""
+    simplify(ex, theory, timeout)
+
+Run one native simplification pass. Return the smallest expression by AST
+size, the graph counters and `nothing` in place of a proof flag.
+"""
 function simplify(ex, theory, timeout)
   g = EGraph(ex)
   report = saturate!(g, theory, backoff_params(timeout, backoff_settings(false)))
   extract!(g, astsize), add!(EGraphSize(), g, report.iterations), nothing
 end
 
+"""
+    prove(t, ex, steps, timeout)
+
+Try to equate `ex` with `true` in up to `steps` native passes of `timeout`
+iterations each. Start each fresh graph from the previous extraction, stopping
+when it is no longer an expression. Return the last term, cumulative graph
+counters and whether the last graph proved the goal.
+"""
 function prove(t, ex, steps, timeout)
   params = backoff_params(timeout, backoff_settings(true))
   size = EGraphSize()
@@ -42,6 +71,13 @@ function prove(t, ex, steps, timeout)
   ex, size, proved
 end
 
+"""
+    bench_while_superinterpreter(expr, expected, timeout)
+
+Run the native-only while language with its simple scheduler and Julia memory
+values. Return the extraction, graph counters and whether the program reached
+the same equivalence class as `expected`.
+"""
 function bench_while_superinterpreter(expr, expected, timeout)
   g = EGraph()
   g.root = id = addexpr!(g, expr)
@@ -52,6 +88,13 @@ function bench_while_superinterpreter(expr, expected, timeout)
   extract!(g, astsize), add!(EGraphSize(), g, report.iterations), goal(g)
 end
 
+"""
+    native_call(c)
+
+Choose the zero-argument function to benchmark for case `c` before timing.
+Graph operations return graphs, rewriting returns a term, and saturation
+returns an answer with size and proof information for `native_check`.
+"""
 function native_call(c)
   x, t, n, cap, expected = c.input, c.theory, c.passes, c.timeout, c.expected
   c.kind == :constructor && return () -> EGraph()
@@ -63,6 +106,14 @@ function native_call(c)
   error("unknown native case $(c.id)")
 end
 
+"""
+    native_check(c, result)
+
+Check one untimed native result and return `ok` with evidence for the worker.
+Construction needs an empty memo, insertion a populated root, and rewriting
+or saturation the expected answer. Proofs and the interpreter also need a
+successful goal check.
+"""
 function native_check(c, result)
   if c.kind == :rewrite
     return (ok = accepts(c, result), answer = flatten_input(result))
@@ -76,6 +127,13 @@ function native_check(c, result)
   (; ok, size, proved, answer = string(answer))
 end
 
+"""
+    native_suite(records)
+
+Build the MT-only `BenchmarkGroup` returned by `benchmark/benchmarks.jl`.
+Each `group/key` case becomes a benchmarkable call at `suite[group][key]`;
+building the group neither runs trials nor loads Rust.
+"""
 function native_suite(records)
   suite = BenchmarkGroup()
   for c in records

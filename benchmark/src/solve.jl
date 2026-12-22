@@ -1,3 +1,13 @@
+# Trials time a small scalar result. These checks use separate, untimed
+# observations to decide whether MT or a Rust engine earned a trial.
+
+"""
+    tree_cost(x)
+
+Count one node per literal or application, counting shared subtrees on each
+occurrence. A call's callee names the node and is not another child. Thus
+`firstof(a, b, c)` costs four and `a` costs one.
+"""
 function tree_cost(x)
   x isa Expr || return 1
   cost = 1
@@ -7,18 +17,35 @@ function tree_cost(x)
   cost
 end
 
+"""
+    oracle(c, answer, cost, proved)
+
+Require the reported cost to match the extracted tree, the proof flag to
+match the task and the typed answer to match the case. The registered sum
+allows regrouping and reordering, but its cost before normalization must
+still match the binary tree MT inserts.
+"""
 function oracle(c, answer, cost, proved)
   cost == tree_cost(answer) || return false
   proved === (c.kind == :proof) || return false
-  # The registered sum accepts reassociation, but must still be a binary tree.
   if c.normalize !== identity
     cost == tree_cost(Metatheory.EGraphs.preprocess(c.expected)) || return false
   end
   accepts(c, answer)
 end
 
-# A round here is a reported search/apply/rebuild iteration. MT can satisfy a
-# native goal during application; fixed-2 deliberately installs no such goal.
+"""
+    mt_solve(job, passes = nothing, budgets = job.c.budgets)
+
+Run MT on the expanded Julia rules. Each pass gets a fresh graph. If the goal
+remains unproved, seed the next pass with the smallest extracted expression.
+A round is a search, application and rebuild iteration. MT can detect a proof
+during application; `"fixed-2"` omits that early goal check.
+
+Return `2 * cost + proved` as a cheap scalar for timing. With a `passes`
+collection, also record the seed, answer, cost, rounds and stop for each pass.
+A resource stop is recorded there but throws on the timed path.
+"""
 function mt_solve(job, passes = nothing, budgets = job.c.budgets)
   ex = job.c.input
   proof = job.c.kind == :proof
@@ -56,12 +83,29 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
   scalar
 end
 
+"""
+    mt_diagnostics(job, budgets = job.c.budgets)
+
+Collect MT's pass traces and scalar outside the clock. Supply `[1]` to see
+whether a two-round control would already succeed after one round.
+"""
 function mt_diagnostics(job, budgets = job.c.budgets)
   passes = []
   scalar = mt_solve(job, passes, budgets)
   (; passes, scalar)
 end
 
+"""
+    check_solve(job, d, control = nothing)
+
+Return `"ok"` only for a valid solve trace. Check the original seed, each
+restart against the preceding answer, pass and round limits, tree costs,
+the final proof and answer, and the scalar returned to the timer.
+
+For `"fixed-2"`, `control` must show one unproved round and the main trace
+must show two rounds ending in proof. Neither may start proved. Resource
+limits, inconsistent traces, missing proofs and wrong answers are unscored.
+"""
 function check_solve(job, d, control = nothing)
   c = job.c
   p = last(d.passes)
@@ -82,6 +126,15 @@ function check_solve(job, d, control = nothing)
   oracle(c, seed, p.cost, p.proved) && d.scalar == 2p.cost + p.proved ? "ok" : "wrong_answer"
 end
 
+"""
+    same_trace(job, cold, prepared)
+
+Check that preparing egglog's empty graph changed no facts and found no
+matches. Cold and prepared runs must agree on seeds, initial state, steps,
+stops, costs, proofs and scalar. Restart terms must agree exactly. For a final
+simplification, check both answers against the case so the registered sum
+can have two different acceptable orderings.
+"""
 function same_trace(job, cold, prepared)
   cold.scalar == prepared.scalar && length(cold.passes) == length(prepared.passes) || return false
   for (i, (a, b)) in enumerate(zip(cold.passes, prepared.passes))

@@ -1,3 +1,6 @@
+# Included by runtests.jl. Check the MT-only include result, registry coverage
+# and round trips through JSON for frozen seeds and a real trial.
+
 @testset "native suite and frozen seeds" begin
   group = native_group
   @test group === SUITE

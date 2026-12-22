@@ -1,3 +1,6 @@
+# Included by runtests.jl. Check that the PR table pairs only compatible trials
+# and keeps valid evidence when other rows are missing, stale or corrupt.
+
 @testset "identity, pairing and failures" begin
   frozen = (; digest = suite.digest, native = ["prop_logic/demorgan"], jobs = [])
   base = only(expected(frozen, "base", "same-sha", "run"))

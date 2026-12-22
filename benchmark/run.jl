@@ -1,3 +1,7 @@
+# Usage: julia --startup-file=no benchmark/run.jl BASE_TREE HEAD_TREE OUTPUT_DIR
+# Give the CI driver two checkout roots and a new or empty results directory.
+# Including this file defines the driver without starting a comparison.
+
 include("ci/driver.jl")
 
 if abspath(PROGRAM_FILE) == @__FILE__

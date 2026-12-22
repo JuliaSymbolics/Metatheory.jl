@@ -1,3 +1,6 @@
+# benchmark/run.jl delegates checkout selection and process isolation here.
+# The driver collects worker evidence into a results file and a PR table.
+
 using Pkg, Random, SHA, TOML
 
 const MT_UUID = "e9d8d322-4543-424a-9be4-0cc815abe26c"
@@ -26,6 +29,14 @@ function verify_dependencies(original, current)
   identities(original) == identities(current) || error("incompatible dependency identities")
 end
 
+"""
+    environment(suite, tree, env)
+
+Create and activate a private copy of the suite's Julia environment in `env`.
+Point Metatheory at checkout `tree` and instantiate it. Reject changes to
+other dependency identities or a resolved Metatheory path outside the selected
+checkout. Return the project directory for the worker.
+"""
 function environment(suite, tree, env)
   project = TOML.parsefile(joinpath(suite, "Project.toml"))
   manifest = TOML.parsefile(joinpath(suite, "Manifest.toml"))
@@ -46,6 +57,14 @@ function environment(suite, tree, env)
   env
 end
 
+"""
+    suite_files(tree)
+
+List sorted paths and content hashes used to decide whether head needs a
+candidate section. Include the four example theories and all benchmark files
+except `target` directories. This is wider than `source_identity`: changes to
+tests, documentation or reporting also trigger a candidate.
+"""
 function suite_files(tree)
   files = [joinpath("examples", name * "_theory.jl") for name in THEORIES]
   for (root, dirs, names) in walkdir(joinpath(tree, "benchmark"))
@@ -55,6 +74,13 @@ function suite_files(tree)
   [(f, open(sha256, joinpath(tree, f))) for f in sort!(files)]
 end
 
+"""
+    select_suite(base, head)
+
+Choose the base checkout's benchmark suite for both MT revisions. Only a
+legacy base without a harness can use head's suite (`bootstrap = true`).
+Reject a partial or incompatible harness rather than silently switching suites.
+"""
 function select_suite(base, head)
   legacy = joinpath(base, "benchmark")
   bootstrap = !isfile(joinpath(legacy, "run.jl"))
@@ -80,6 +106,14 @@ function resident_bytes(pid)
   isnothing(m) ? 0 : parse(Int, m[1]) * 1024
 end
 
+"""
+    run_limited(cmd, seconds; max_rss = 10 * 1024^3)
+
+Run a detached worker with a wall-time limit and, on Linux, a resident memory
+limit for the worker process (10 GiB by default). On a limit, stop the process
+group on Unix and return `"resource_limit"`. Otherwise return `"ok"` or
+`"error"` from the exit status.
+"""
 function run_limited(cmd, seconds; max_rss = 10 * 1024^3)
   child = run(pipeline(Cmd(cmd; detach = true), stdout = stdout, stderr = stderr); wait = false)
   pid = getpid(child)
@@ -96,12 +130,28 @@ function run_limited(cmd, seconds; max_rss = 10 * 1024^3)
   success(child) ? "ok" : "error"
 end
 
+"""
+    worker(mode, suite, tree, role, out, env)
+
+Launch the selected suite in a fresh Julia process using project `env` and
+package checkout `tree`. Allow 600 seconds for freezing or MT, 1,200 seconds
+for Rust including its build. Return the process status so missing evidence
+can be attributed to `role`.
+"""
 function worker(mode, suite, tree, role, out, env)
   script = joinpath(suite, "worker.jl")
   cmd = `$(Base.julia_cmd()) --startup-file=no --history-file=no --project=$env $script $mode $suite $tree $role $out`
   run_limited(cmd, mode == "rust" ? 1200 : 600)
 end
 
+"""
+    run_section(meta, name, trees, suite_tree, env, tmp, out, bootstrap)
+
+Freeze one suite, then measure MT and Rust against that same workload.
+The comparison alternates base/head order by attempt; the candidate runs
+only head and Rust. A failed freeze leaves no rows. Otherwise collect the
+available evidence even if one worker failed, marking missing rows unscored.
+"""
 function run_section(meta, name, trees, suite_tree, env, tmp, out, bootstrap)
   suite = joinpath(suite_tree, "benchmark")
   dir = mkpath(joinpath(out, name))
@@ -134,6 +184,14 @@ function run_section(meta, name, trees, suite_tree, env, tmp, out, bootstrap)
   (; section..., frozen.digest, frozen.sources, frozen_sha = file_sha(joinpath(dir, "frozen.json")), evidence...)
 end
 
+"""
+    coordinate(meta, trees, selection, env, tmp, out)
+
+Run the selected comparison. If a modern base and head have different suite
+files, add a separate candidate using head's own environment and suite.
+Write `results.json` and `body.md` before returning whether all sections and
+required rows succeeded. There is no speed threshold.
+"""
 function coordinate(meta, trees, selection, env, tmp, out)
   suite_tree = dirname(selection.suite)
   sections = Any[run_section(meta, "comparison", trees, suite_tree, env, tmp, out, selection.bootstrap)]
@@ -161,6 +219,17 @@ function run_link()
   "[Run]($(ENV["GITHUB_SERVER_URL"])/$(ENV["GITHUB_REPOSITORY"])/actions/runs/$id)"
 end
 
+"""
+    main(base, head, output)
+
+Compare two Metatheory checkout roots and save evidence under `output`.
+The directory must be new or empty. Record revisions and runner details,
+then run the selected suite in isolated projects.
+
+Return `true` for a passing comparison. On initialization failure after
+opening the output directory, write a failure notice to `body.md` and return
+`false`. The driver command exits with status 1 on `false`.
+"""
 function main(base, head, output)
   out = empty_output(output)
   link = run_link()

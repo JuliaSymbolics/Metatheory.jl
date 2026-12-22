@@ -1,3 +1,7 @@
+# Internal use: julia --project=ENV benchmark/worker.jl mode suite_dir tree role out
+# The driver selects the suite and package separately. Check both paths before
+# loading the suite to freeze requests or write this role's results into out.
+
 using Metatheory
 
 if abspath(PROGRAM_FILE) == @__FILE__

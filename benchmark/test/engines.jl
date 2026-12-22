@@ -1,3 +1,13 @@
+# Included by runtests.jl after RustCall loads. Exercise real engine restarts,
+# then compare a new operator in a second language to expose stale bindings.
+
+"""
+    restart_cases()
+
+Pair each two-pass proof with its required intermediate expression. The first
+round removes a wrapper. The second can prove the goal only if the restart
+keeps all three or nine children in their original order.
+"""
 function restart_cases()
   ternary = @theory x y z begin
     outer(inner(x, y, z)) --> ordered(x, y, z)
@@ -11,11 +21,17 @@ function restart_cases()
    (fixture(wide, :(outer(nine(1,2,3,4,5,6,7,8,9))); budgets = [1, 1]), :(wide9(1,2,3,4,5,6,7,8,9)))]
 end
 
+"""
+    syntax_case()
+
+Build a simplification that distinguishes a symbol, a head and calls of the
+same name at several arities. Only equal children may match the repeated
+slot and introduce the right-hand side's zero-argument `κ()`.
+"""
 function syntax_case()
   rules = @theory x begin
     together(x, x) --> κ()
   end
-  # Seed-only heads, same-name overloads, a repeated slot and a RHS-only nullary.
   args = Any[:f, :(f()), :(f(a)), :(f(a,b,c)), Expr(:f, :a), :(inv(a,b)), :ub, :(a - b),
              true, 1, Symbol("true"), :(together(a,b))]
   input = Expr(:call, :猫, args..., :(together(a,a)))
@@ -23,6 +39,13 @@ function syntax_case()
   fixture(rules, input; expected, budgets = [2])
 end
 
+"""
+    exercise(rc, job, kind; status = "ok")
+
+Request two samples from MT (`kind = nothing`) or one Rust variant. Check
+that only successes retain trials and that prepared egglog agrees with cold
+egglog. Return the initial trace and control for case-specific assertions.
+"""
 function exercise(rc, job, kind; status = "ok")
   row = isnothing(kind) ? B.measure_mt(job; samples = 2) : B.measure_rust(rc, job, kind; samples = 2)
   @test row.status == status
@@ -41,6 +64,13 @@ function exercise(rc, job, kind; status = "ok")
   row.diagnostics.before.trace, row.diagnostics.control
 end
 
+"""
+    engine_contracts(rc, restarts, syntax)
+
+Use the shared bindings `rc` to check handle lifetimes, backoff, proofs,
+controls, ordered restarts and failure statuses. Run the same portable
+cases through MT and each scored Rust variant.
+"""
 function engine_contracts(rc, restarts, syntax)
   @testset "fallible Rust handles" begin
     job = first(suite.jobs)

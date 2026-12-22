@@ -1,4 +1,5 @@
-# Disjoint, reversible identifiers. No Julia spelling is interpolated into code.
+# Local comparisons and CI send the same encoded problem to Rust. The checker
+# reads answers back through the problem's dictionary, never as Julia code.
 hex_name(name) = bytes2hex(codeunits(String(name)))
 token(op::Operator) = string(op.iscall ? 'C' : 'H', op.arity, 'x', hex_name(op.name))
 function token(x::Literal)
@@ -8,6 +9,17 @@ function token(x::Literal)
   "S" * hex_name(v)
 end
 
+"""
+    infer_constructors(input, goal, rules)
+
+Collect the constructors needed to represent the input, optional goal and
+both sides of every rule, including operators that appear only in answers.
+Slots are variables, not constructors.
+
+Tokens distinguish calls from expression heads, record the exact arity and
+encode names as hexadecimal UTF-8. This keeps punctuation and Unicode out of
+generated identifiers. Booleans, integers and symbols have separate tags.
+"""
 function infer_constructors(input, goal, rules)
   table = Dict{String,Union{Operator,Literal}}()
   function visit(x)
@@ -25,7 +37,14 @@ function infer_constructors(input, goal, rules)
   table
 end
 
-# egg prints nullaries as atoms; egglog uses (Atom) even for literals.
+"""
+    render(x::PortableTerm, log = false)
+
+Write a term in egg syntax, or egglog syntax when `log` is true. `Slot(1)`
+prints as `?v1` for egg and `v1` for egglog. Egglog requires parentheses even
+for constructors with no children: `Literal(true)` prints as `(Bt)` rather
+than `Bt`.
+"""
 function render(x::PortableTerm, log = false)
   x isa Slot && return string(log ? "v" : "?v", x.index)
   key = token(x isa Application ? x.op : x)
@@ -35,7 +54,14 @@ function render(x::PortableTerm, log = false)
   "($key " * join((render(arg, log) for arg in x.args), ' ') * ")"
 end
 
-# Read exactly one closed term against this problem's vocabulary, never Julia syntax.
+"""
+    decode(problem, text)
+
+Rebuild exactly one ground Julia term from either engine's spelling. Look up
+each token in `problem.constructors` to recover leaf types and argument counts.
+Reject unknown tokens, wrong arities and trailing input so a valid prefix
+cannot pass as the whole answer.
+"""
 function decode(problem, text)
   tokens = split(replace(text, '(' => " ( ", ')' => " ) "))
   i = 0
@@ -60,6 +86,22 @@ function decode(problem, text)
   answer
 end
 
+"""
+    request(job; budgets = job.c.budgets)
+
+Build the data sent to Rust for one job. Both egg runs get pairs of patterns.
+Egglog gets a datatype, a root function, named rewrites and separate seed text.
+For example, `firstof(x, y, z) --> x` as the first rule becomes:
+
+```text
+egg     (C3x66697273746f66 ?v1 ?v2 ?v3)  →  ?v1
+egglog  (rewrite (C3x66697273746f66 v1 v2 v3) v1 :name "r1")
+```
+
+`C3` means a call with three arguments. The patterns, declarations and input
+are generated per job; the fixed-arity Rust grammar is shared across jobs.
+Override `budgets` for the one-round check of a two-round control.
+"""
 function request(job; budgets = job.c.budgets)
   (; c, profile, problem, backoff) = job
   input = render(problem.input)
@@ -81,6 +123,14 @@ function request(job; budgets = job.c.budgets)
      rules, declarations = String(take!(decl)), seed)
 end
 
+"""
+    portable_job(c, profile = "solve"; projection = lower(c),
+                 backoff = backoff_settings(c.kind == :proof))
+
+Pair a case and its translated rules with the JSON request used for timing
+and freezing. The profile must be registered for `c`. CI can reuse the same
+`projection` for both the solve and the two-round control.
+"""
 function portable_job(c, profile = "solve"; projection = lower(c), backoff = backoff_settings(c.kind == :proof))
   profile in c.profiles || throw(ArgumentError("$(c.id): unsupported profile $profile"))
   job = (; c, profile, projection..., backoff)
