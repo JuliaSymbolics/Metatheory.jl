@@ -19,6 +19,7 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
       RAYON_NUM_THREADS: '1'
       JULIA_LOAD_PATH: '@:@stdlib'
+      RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '3'
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -43,16 +44,15 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1.13.5'
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: '1.100.0'
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - uses: actions/cache@v4
         with:
           path: |
             ~/.julia/packages
             ~/.julia/artifacts
             ~/.cargo/registry
-          key: benchmark-deps-${{ runner.os }}-${{ runner.arch }}-julia-1.13.5-rust-1.100.0-${{ hashFiles('base/benchmark/Manifest.toml', 'base/benchmark/rust/Cargo.lock', 'head/benchmark/Manifest.toml', 'head/benchmark/rust/Cargo.lock') }}
+          key: benchmark-deps-${{ runner.os }}-${{ runner.arch }}-julia-1.13.5-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('base/benchmark/Manifest.toml', 'base/benchmark/rust/Cargo.lock', 'head/benchmark/Manifest.toml', 'head/benchmark/rust/Cargo.lock') }}
       - name: Measure both revisions and Rust engines
         id: measure
         run: |
