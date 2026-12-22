@@ -7,7 +7,7 @@ using Metatheory.Patterns
 using Metatheory.Patterns: to_expr
 using Metatheory: cleanast, binarize, matcher, instantiate
 
-const EMPTY_DICT = Base.ImmutableDict{Int,Any}()
+const EMPTY_DICT = Base.ImmutableDict{Int, Any}()
 
 abstract type AbstractRule end
 # Must override
@@ -18,8 +18,8 @@ abstract type SymbolicRule <: AbstractRule end
 abstract type BidirRule <: SymbolicRule end
 
 struct RuleRewriteError
-  rule
-  expr
+    rule
+    expr
 end
 
 getdepth(::Any) = typemax(Int)
@@ -28,9 +28,9 @@ showraw(io, t) = Base.show(IOContext(io, :simplify => false), t)
 showraw(t) = showraw(stdout, t)
 
 @noinline function Base.showerror(io::IO, err::RuleRewriteError)
-  msg = "Failed to apply rule $(err.rule) on expression "
-  msg *= sprint(io -> showraw(io, err.expr))
-  print(io, msg)
+    msg = "Failed to apply rule $(err.rule) on expression "
+    msg *= sprint(io -> showraw(io, err.expr))
+    return print(io, msg)
 end
 
 
@@ -50,33 +50,33 @@ variables.
 ```
 """
 @auto_hash_equals fields = (left, right) struct RewriteRule <: SymbolicRule
-  left
-  right
-  matcher
-  patvars::Vector{Symbol}
-  ematcher!
+    left
+    right
+    matcher
+    patvars::Vector{Symbol}
+    ematcher!
 end
 
 function RewriteRule(l, r)
-  pvars = patvars(l) ∪ patvars(r)
-  # sort!(pvars)
-  setdebrujin!(l, pvars)
-  setdebrujin!(r, pvars)
-  RewriteRule(l, r, matcher(l), pvars, ematcher_yield(l, length(pvars)))
+    pvars = patvars(l) ∪ patvars(r)
+    # sort!(pvars)
+    setdebrujin!(l, pvars)
+    setdebrujin!(r, pvars)
+    return RewriteRule(l, r, matcher(l), pvars, ematcher_yield(l, length(pvars)))
 end
 
 Base.show(io::IO, r::RewriteRule) = print(io, :($(r.left) --> $(r.right)))
 
 
 function (r::RewriteRule)(term)
-  # n == 1 means that exactly one term of the input (term,) was matched
-  success(bindings, n) = n == 1 ? instantiate(term, r.right, bindings) : nothing
+    # n == 1 means that exactly one term of the input (term,) was matched
+    success(bindings, n) = n == 1 ? instantiate(term, r.right, bindings) : nothing
 
-  try
-    r.matcher(success, (term,), EMPTY_DICT)
-  catch err
-    throw(RuleRewriteError(r, term))
-  end
+    return try
+        r.matcher(success, (term,), EMPTY_DICT)
+    catch err
+        throw(RuleRewriteError(r, term))
+    end
 end
 
 # ============================================================
@@ -93,29 +93,29 @@ with the EGraphs backend.
 ```
 """
 @auto_hash_equals struct EqualityRule <: BidirRule
-  left
-  right
-  patvars::Vector{Symbol}
-  ematcher!
+    left
+    right
+    patvars::Vector{Symbol}
+    ematcher!
 end
 
 function EqualityRule(l, r)
-  pvars = patvars(l) ∪ patvars(r)
-  extravars = setdiff(pvars, patvars(l) ∩ patvars(r))
-  if !isempty(extravars)
-    error("unbound pattern variables $extravars when creating bidirectional rule")
-  end
-  setdebrujin!(l, pvars)
-  setdebrujin!(r, pvars)
+    pvars = patvars(l) ∪ patvars(r)
+    extravars = setdiff(pvars, patvars(l) ∩ patvars(r))
+    if !isempty(extravars)
+        error("unbound pattern variables $extravars when creating bidirectional rule")
+    end
+    setdebrujin!(l, pvars)
+    setdebrujin!(r, pvars)
 
-  EqualityRule(l, r, pvars, ematcher_yield_bidir(l, r, length(pvars)))
+    return EqualityRule(l, r, pvars, ematcher_yield_bidir(l, r, length(pvars)))
 end
 
 
 Base.show(io::IO, r::EqualityRule) = print(io, :($(r.left) == $(r.right)))
 
 function (r::EqualityRule)(x)
-  throw(RuleRewriteError(r, x))
+    throw(RuleRewriteError(r, x))
 end
 
 
@@ -134,22 +134,22 @@ backend. If two terms, corresponding to the left and right hand side of an
 
 """
 @auto_hash_equals struct UnequalRule <: BidirRule
-  left
-  right
-  patvars::Vector{Symbol}
-  ematcher!
+    left
+    right
+    patvars::Vector{Symbol}
+    ematcher!
 end
 
 function UnequalRule(l, r)
-  pvars = patvars(l) ∪ patvars(r)
-  extravars = setdiff(pvars, patvars(l) ∩ patvars(r))
-  if !isempty(extravars)
-    error("unbound pattern variables $extravars when creating bidirectional rule")
-  end
-  # sort!(pvars)
-  setdebrujin!(l, pvars)
-  setdebrujin!(r, pvars)
-  UnequalRule(l, r, pvars, ematcher_yield_bidir(l, r, length(pvars)))
+    pvars = patvars(l) ∪ patvars(r)
+    extravars = setdiff(pvars, patvars(l) ∩ patvars(r))
+    if !isempty(extravars)
+        error("unbound pattern variables $extravars when creating bidirectional rule")
+    end
+    # sort!(pvars)
+    setdebrujin!(l, pvars)
+    setdebrujin!(r, pvars)
+    return UnequalRule(l, r, pvars, ematcher_yield_bidir(l, r, length(pvars)))
 end
 
 Base.show(io::IO, r::UnequalRule) = print(io, :($(r.left) ≠ $(r.right)))
@@ -172,39 +172,39 @@ Dynamic rule
 ```
 """
 @auto_hash_equals struct DynamicRule <: AbstractRule
-  left
-  rhs_fun::Function
-  rhs_code
-  matcher
-  patvars::Vector{Symbol} # useful set of pattern variables
-  ematcher!
+    left
+    rhs_fun::Function
+    rhs_code
+    matcher
+    patvars::Vector{Symbol} # useful set of pattern variables
+    ematcher!
 end
 
 function DynamicRule(l, r::Function, rhs_code = nothing)
-  pvars = patvars(l)
-  setdebrujin!(l, pvars)
-  isnothing(rhs_code) && (rhs_code = repr(rhs_code))
+    pvars = patvars(l)
+    setdebrujin!(l, pvars)
+    isnothing(rhs_code) && (rhs_code = repr(rhs_code))
 
-  DynamicRule(l, r, rhs_code, matcher(l), pvars, ematcher_yield(l, length(pvars)))
+    return DynamicRule(l, r, rhs_code, matcher(l), pvars, ematcher_yield(l, length(pvars)))
 end
 
 
 Base.show(io::IO, r::DynamicRule) = print(io, :($(r.left) => $(r.rhs_code)))
 
 function (r::DynamicRule)(term)
-  # n == 1 means that exactly one term of the input (term,) was matched
-  success(bindings, n) =
+    # n == 1 means that exactly one term of the input (term,) was matched
+    success(bindings, n) =
     if n == 1
-      bvals = [bindings[i] for i in 1:length(r.patvars)]
-      return r.rhs_fun(term, nothing, bvals...)
+        bvals = [bindings[i] for i in 1:length(r.patvars)]
+        return r.rhs_fun(term, nothing, bvals...)
     end
 
-  try
-    return r.matcher(success, (term,), EMPTY_DICT)
-  catch err
-    rethrow(err)
-    throw(RuleRewriteError(r, term))
-  end
+    try
+        return r.matcher(success, (term,), EMPTY_DICT)
+    catch err
+        rethrow(err)
+        throw(RuleRewriteError(r, term))
+    end
 end
 
 export SymbolicRule
