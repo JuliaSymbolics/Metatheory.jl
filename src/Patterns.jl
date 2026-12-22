@@ -12,7 +12,7 @@ abstract type AbstractPat end
 
 
 struct UnsupportedPatternException <: Exception
-  p::AbstractPat
+    p::AbstractPat
 end
 
 Base.showerror(io::IO, e::UnsupportedPatternException) = print(io, "Pattern ", e.p, " is unsupported in this context")
@@ -43,10 +43,10 @@ type assertion. Type assertions on a `PatVar`, will match if and only if
 the type of the matched term for the pattern variable is a subtype of `T`. 
 """
 mutable struct PatVar{P} <: AbstractPat
-  name::Symbol
-  idx::Int
-  predicate::P
-  predicate_code
+    name::Symbol
+    idx::Int
+    predicate::P
+    predicate_code
 end
 Base.:(==)(a::PatVar, b::PatVar) = a.idx == b.idx
 PatVar(var) = PatVar(var, -1, alwaystrue, nothing)
@@ -60,10 +60,10 @@ You can attach a predicate `g` to a segment variable. In the case of segment var
 expressions and must return a boolean value. 
 """
 mutable struct PatSegment{P} <: AbstractPat
-  name::Symbol
-  idx::Int
-  predicate::P
-  predicate_code
+    name::Symbol
+    idx::Int
+    predicate::P
+    predicate_code
 end
 
 PatSegment(v) = PatSegment(v, -1, alwaystrue, nothing)
@@ -76,10 +76,10 @@ on terms of the same `arity` and with the same
 function symbol `operation` and expression head `exprhead`.
 """
 struct PatTerm <: AbstractPat
-  exprhead::Any
-  operation::Any
-  args::Vector
-  PatTerm(eh, op, args) = new(eh, op, args) #Ref{UInt}(0))
+    exprhead::Any
+    operation::Any
+    args::Vector
+    PatTerm(eh, op, args) = new(eh, op, args) #Ref{UInt}(0))
 end
 TermInterface.istree(::PatTerm) = true
 TermInterface.exprhead(e::PatTerm) = e.exprhead
@@ -89,7 +89,7 @@ TermInterface.arity(p::PatTerm) = length(arguments(p))
 TermInterface.metadata(p::PatTerm) = nothing
 
 function TermInterface.similarterm(x::PatTerm, head, args, symtype = nothing; metadata = nothing, exprhead = :call)
-  PatTerm(exprhead, head, args)
+    return PatTerm(exprhead, head, args)
 end
 
 isground(p::PatTerm) = all(isground, p.args)
@@ -113,22 +113,22 @@ patvars(p) = unique!(patvars(p, Symbol[]))
 # ================== DEBRUJIN INDEXING =========
 # ==============================================
 
-function setdebrujin!(p::Union{PatVar,PatSegment}, pvars)
-  p.idx = findfirst((==)(p.name), pvars)
+function setdebrujin!(p::Union{PatVar, PatSegment}, pvars)
+    return p.idx = findfirst((==)(p.name), pvars)
 end
 
 # literal case
 setdebrujin!(p, pvars) = nothing
 
 function setdebrujin!(p::PatTerm, pvars)
-  setdebrujin!(operation(p), pvars)
-  foreach(x -> setdebrujin!(x, pvars), p.args)
+    setdebrujin!(operation(p), pvars)
+    return foreach(x -> setdebrujin!(x, pvars), p.args)
 end
 
 
 to_expr(x) = x
 to_expr(x::PatVar{T}) where {T} = Expr(:call, :~, Expr(:(::), x.name, x.predicate_code))
-to_expr(x::PatSegment{T}) where {T<:Function} = Expr(:..., Expr(:call, :~, Expr(:(::), x.name, x.predicate_code)))
+to_expr(x::PatSegment{T}) where {T <: Function} = Expr(:..., Expr(:call, :~, Expr(:(::), x.name, x.predicate_code)))
 to_expr(x::PatVar{typeof(alwaystrue)}) = Expr(:call, :~, x.name)
 to_expr(x::PatSegment{typeof(alwaystrue)}) = Expr(:..., Expr(:call, :~, x.name))
 to_expr(x::PatTerm) = similarterm(Expr(:call, :x), operation(x), map(to_expr, arguments(x)); exprhead = exprhead(x))

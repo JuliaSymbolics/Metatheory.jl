@@ -3,29 +3,29 @@
 using DocStringExtensions
 
 @template (FUNCTIONS, METHODS, MACROS) = """
-                                         $(DOCSTRING)
+$(DOCSTRING)
 
-                                         ---
-                                         # Signatures
-                                         $(TYPEDSIGNATURES)
-                                         ---
-                                         ## Methods
-                                         $(METHODLIST)
-                                         """
+---
+# Signatures
+$(TYPEDSIGNATURES)
+---
+## Methods
+$(METHODLIST)
+"""
 
 @template (TYPES) = """
-                    $(TYPEDEF)
-                    $(DOCSTRING)
+$(TYPEDEF)
+$(DOCSTRING)
 
-                    ---
-                    ## Fields
-                    $(TYPEDFIELDS)
-                    """
+---
+## Fields
+$(TYPEDFIELDS)
+"""
 
 @template MODULES = """
-                    $(DOCSTRING)
+$(DOCSTRING)
 
-                    ---
-                    ## Imports
-                    $(IMPORTS)
-                    """
+---
+## Imports
+$(IMPORTS)
+"""

@@ -22,121 +22,121 @@ function_object_or_quote(op::Symbol, mod)::Expr = :(isdefined($mod, $(QuoteNode(
 function_object_or_quote(op, mod) = op
 
 function makesegment(s::Expr, pvars)
-  if !(exprhead(s) == :(::))
-    error("Syntax for specifying a segment is ~~x::\$predicate, where predicate is a boolean function or a type")
-  end
+    if !(exprhead(s) == :(::))
+        error("Syntax for specifying a segment is ~~x::\$predicate, where predicate is a boolean function or a type")
+    end
 
-  name, predicate = arguments(s)
-  name ∉ pvars && push!(pvars, name)
-  return :($PatSegment($(QuoteNode(name)), -1, $predicate, $(QuoteNode(predicate))))
+    name, predicate = arguments(s)
+    name ∉ pvars && push!(pvars, name)
+    return :($PatSegment($(QuoteNode(name)), -1, $predicate, $(QuoteNode(predicate))))
 end
 
 function makesegment(name::Symbol, pvars)
-  name ∉ pvars && push!(pvars, name)
-  PatSegment(name)
+    name ∉ pvars && push!(pvars, name)
+    return PatSegment(name)
 end
 
 function makevar(s::Expr, pvars)
-  if !(exprhead(s) == :(::))
-    error("Syntax for specifying a slot is ~x::\$predicate, where predicate is a boolean function or a type")
-  end
+    if !(exprhead(s) == :(::))
+        error("Syntax for specifying a slot is ~x::\$predicate, where predicate is a boolean function or a type")
+    end
 
-  name, predicate = arguments(s)
-  name ∉ pvars && push!(pvars, name)
-  return :($PatVar($(QuoteNode(name)), -1, $predicate, $(QuoteNode(predicate))))
+    name, predicate = arguments(s)
+    name ∉ pvars && push!(pvars, name)
+    return :($PatVar($(QuoteNode(name)), -1, $predicate, $(QuoteNode(predicate))))
 end
 
 function makevar(name::Symbol, pvars)
-  name ∉ pvars && push!(pvars, name)
-  PatVar(name)
+    name ∉ pvars && push!(pvars, name)
+    return PatVar(name)
 end
 
 
 # Make a dynamic rule right hand side
 function makeconsequent(expr::Expr)
-  head = exprhead(expr)
-  args = arguments(expr)
-  op = operation(expr)
-  if head === :call
-    if op === :(~)
-      if args[1] isa Symbol
-        return args[1]
-      elseif args[1] isa Expr && operation(args[1]) == :(~)
-        n = arguments(args[1])[1]
-        @assert n isa Symbol
-        return n
-      else
-        error("Error when parsing right hand side")
-      end
+    head = exprhead(expr)
+    args = arguments(expr)
+    op = operation(expr)
+    if head === :call
+        if op === :(~)
+            if args[1] isa Symbol
+                return args[1]
+            elseif args[1] isa Expr && operation(args[1]) == :(~)
+                n = arguments(args[1])[1]
+                @assert n isa Symbol
+                return n
+            else
+                error("Error when parsing right hand side")
+            end
+        else
+            return Expr(head, makeconsequent(op), map(makeconsequent, args)...)
+        end
     else
-      return Expr(head, makeconsequent(op), map(makeconsequent, args)...)
+        return Expr(head, map(makeconsequent, args)...)
     end
-  else
-    return Expr(head, map(makeconsequent, args)...)
-  end
 end
 
 makeconsequent(x) = x
 # treat as a literal
 function makepattern(x, pvars, slots, mod = @__MODULE__, splat = false)
-  x in slots ? (splat ? makesegment(x, pvars) : makevar(x, pvars)) : x
+    return x in slots ? (splat ? makesegment(x, pvars) : makevar(x, pvars)) : x
 end
 
 function makepattern(ex::Expr, pvars, slots, mod = @__MODULE__, splat = false)
-  head = exprhead(ex)
-  op = operation(ex)
-  # Retrieve the function object if available
-  # Optionally quote function objects
-  args = arguments(ex)
-  istree(op) && (op = makepattern(op, pvars, slots, mod))
+    head = exprhead(ex)
+    op = operation(ex)
+    # Retrieve the function object if available
+    # Optionally quote function objects
+    args = arguments(ex)
+    istree(op) && (op = makepattern(op, pvars, slots, mod))
 
-  if head === :call
-    if operation(ex) === :(~) # is a variable or segment
-      let v = args[1]
-        if v isa Expr && operation(v) == :(~)
-          # matches ~~x::predicate or ~~x::predicate...
-          makesegment(arguments(v)[1], pvars)
-        elseif splat
-          # matches ~x::predicate...
-          makesegment(v, pvars)
-        else
-          makevar(v, pvars)
+    return if head === :call
+        if operation(ex) === :(~) # is a variable or segment
+            let v = args[1]
+                if v isa Expr && operation(v) == :(~)
+                    # matches ~~x::predicate or ~~x::predicate...
+                    makesegment(arguments(v)[1], pvars)
+                elseif splat
+                    # matches ~x::predicate...
+                    makesegment(v, pvars)
+                else
+                    makevar(v, pvars)
+                end
+            end
+        else # Matches a term
+            patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
+            :($PatTerm(:call, $(function_object_or_quote(op, mod)), [$(patargs...)]))
         end
-      end
-    else # Matches a term
-      patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
-      :($PatTerm(:call, $(function_object_or_quote(op, mod)), [$(patargs...)]))
-    end
 
-  elseif head === :...
-    makepattern(args[1], pvars, slots, mod, true)
-  elseif head == :(::) && args[1] in slots
-    splat ? makesegment(ex, pvars) : makevar(ex, pvars)
-  elseif head === :ref
-    # getindex 
-    patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
-    :($PatTerm(:ref, getindex, [$(patargs...)]))
-  elseif head === :$
-    args[1]
-  else
-    patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
-    :($PatTerm($(QuoteNode(head)), $(function_object_or_quote(op, mod)), [$(patargs...)]))
-  end
+    elseif head === :...
+        makepattern(args[1], pvars, slots, mod, true)
+    elseif head == :(::) && args[1] in slots
+        splat ? makesegment(ex, pvars) : makevar(ex, pvars)
+    elseif head === :ref
+        # getindex
+        patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
+        :($PatTerm(:ref, getindex, [$(patargs...)]))
+    elseif head === :$
+        args[1]
+    else
+        patargs = map(i -> makepattern(i, pvars, slots, mod), args) # recurse
+        :($PatTerm($(QuoteNode(head)), $(function_object_or_quote(op, mod)), [$(patargs...)]))
+    end
 end
 
 function rule_sym_map(ex::Expr)
-  h = operation(ex)
-  if h == :(-->) || h == :(→)
-    RewriteRule
-  elseif h == :(=>)
-    DynamicRule
-  elseif h == :(==)
-    EqualityRule
-  elseif h == :(!=) || h == :(≠)
-    UnequalRule
-  else
-    error("Cannot parse rule with operator '$h'")
-  end
+    h = operation(ex)
+    return if h == :(-->) || h == :(→)
+        RewriteRule
+    elseif h == :(=>)
+        DynamicRule
+    elseif h == :(==)
+        EqualityRule
+    elseif h == :(!=) || h == :(≠)
+        UnequalRule
+    else
+        error("Cannot parse rule with operator '$h'")
+    end
 end
 rule_sym_map(ex) = error("Cannot parse rule from $ex")
 
@@ -147,26 +147,26 @@ Rewrite the `expr` by dealing with `:where` if necessary.
 The `:where` is rewritten from, for example, `~x where f(~x)` to `f(~x) ? ~x : nothing`.
 """
 function rewrite_rhs(ex::Expr)
-  if exprhead(ex) == :where
-    rhs, predicate = arguments(ex)
-    return :($predicate ? $rhs : nothing)
-  end
-  ex
+    if exprhead(ex) == :where
+        rhs, predicate = arguments(ex)
+        return :($predicate ? $rhs : nothing)
+    end
+    return ex
 end
 rewrite_rhs(x) = x
 
 
 function addslots(expr, slots)
-  if expr isa Expr
-    if expr.head === :macrocall &&
-       expr.args[1] in [Symbol("@rule"), Symbol("@capture"), Symbol("@slots"), Symbol("@theory")]
-      Expr(:macrocall, expr.args[1:2]..., slots..., expr.args[3:end]...)
+    return if expr isa Expr
+        if expr.head === :macrocall &&
+                expr.args[1] in [Symbol("@rule"), Symbol("@capture"), Symbol("@slots"), Symbol("@theory")]
+            Expr(:macrocall, expr.args[1:2]..., slots..., expr.args[3:end]...)
+        else
+            Expr(expr.head, addslots.(expr.args, (slots,))...)
+        end
     else
-      Expr(expr.head, addslots.(expr.args, (slots,))...)
+        expr
     end
-  else
-    expr
-  end
 end
 
 
@@ -184,11 +184,11 @@ julia> @slots x y z a b c Chain([
 See also: [`@rule`](@ref), [`@capture`](@ref)
 """
 macro slots(args...)
-  length(args) >= 1 || ArgumentError("@slots requires at least one argument")
-  slots = args[1:(end - 1)]
-  expr = args[end]
+    length(args) >= 1 || ArgumentError("@slots requires at least one argument")
+    slots = args[1:(end - 1)]
+    expr = args[end]
 
-  return esc(addslots(expr, slots))
+    return esc(addslots(expr, slots))
 end
 
 
@@ -199,10 +199,10 @@ Creates an `AbstractRule` object. A rule object is callable, and takes an
 expression and rewrites it if it matches the LHS pattern to the RHS pattern,
 returns `nothing` otherwise. The rule language is described below.
 
-LHS can be any possibly nested function call expression where any of the arugments can
+LHS can be any possibly nested function call expression where any of the arguments can
 optionally be a Slot (`~x`) or a Segment (`~x...`) (described below).
 
-SLOTS is an optional list of symbols to be interpeted as slots or segments
+SLOTS is an optional list of symbols to be interpreted as slots or segments
 directly (without using `~`).  To declare slots for several rules at once, see
 the `@slots` macro.
 
@@ -327,34 +327,34 @@ Segment variables may still be written as (`~~x`), and slot (`~x`) and segment (
 See also: [`@capture`](@ref), [`@slots`](@ref)
 """
 macro rule(args...)
-  length(args) >= 1 || ArgumentError("@rule requires at least one argument")
-  slots = args[1:(end - 1)]
-  expr = args[end]
+    length(args) >= 1 || ArgumentError("@rule requires at least one argument")
+    slots = args[1:(end - 1)]
+    expr = args[end]
 
-  e = macroexpand(__module__, expr)
-  e = rmlines(e)
-  RuleType = rule_sym_map(e)
+    e = macroexpand(__module__, expr)
+    e = rmlines(e)
+    RuleType = rule_sym_map(e)
 
-  l, r = arguments(e)
-  pvars = Symbol[]
-  lhs = makepattern(l, pvars, slots, __module__)
-  rhs = RuleType <: SymbolicRule ? esc(makepattern(r, [], slots, __module__)) : r
+    l, r = arguments(e)
+    pvars = Symbol[]
+    lhs = makepattern(l, pvars, slots, __module__)
+    rhs = RuleType <: SymbolicRule ? esc(makepattern(r, [], slots, __module__)) : r
 
-  if RuleType == DynamicRule
-    rhs_rewritten = rewrite_rhs(r)
-    rhs_consequent = makeconsequent(rhs_rewritten)
-    params = Expr(:tuple, :_lhs_expr, :_egraph, pvars...)
-    rhs = :($(esc(params)) -> $(esc(rhs_consequent)))
-    return quote
-      $(__source__)
-      DynamicRule($(esc(lhs)), $rhs, $(QuoteNode(rhs_consequent)))
+    if RuleType == DynamicRule
+        rhs_rewritten = rewrite_rhs(r)
+        rhs_consequent = makeconsequent(rhs_rewritten)
+        params = Expr(:tuple, :_lhs_expr, :_egraph, pvars...)
+        rhs = :($(esc(params)) -> $(esc(rhs_consequent)))
+        return quote
+            $(__source__)
+            DynamicRule($(esc(lhs)), $rhs, $(QuoteNode(rhs_consequent)))
+        end
     end
-  end
 
-  quote
-    $(__source__)
-    ($RuleType)($(esc(lhs)), $rhs)
-  end
+    return quote
+        $(__source__)
+        ($RuleType)($(esc(lhs)), $rhs)
+    end
 end
 
 
@@ -384,22 +384,21 @@ julia> v = [
 ```
 """
 macro theory(args...)
-  length(args) >= 1 || ArgumentError("@rule requires at least one argument")
-  slots = args[1:(end - 1)]
-  expr = args[end]
+    length(args) >= 1 || ArgumentError("@rule requires at least one argument")
+    slots = args[1:(end - 1)]
+    expr = args[end]
 
-  e = macroexpand(__module__, expr)
-  e = rmlines(e)
-  # e = interp_dollar(e, __module__)
+    e = macroexpand(__module__, expr)
+    e = rmlines(e)
+    # e = interp_dollar(e, __module__)
 
-  if exprhead(e) == :block
-    ee = Expr(:vect, map(x -> addslots(:(@rule($x)), slots), arguments(e))...)
-    esc(ee)
-  else
-    error("theory is not in form begin a => b; ... end")
-  end
+    return if exprhead(e) == :block
+        ee = Expr(:vect, map(x -> addslots(:(@rule($x)), slots), arguments(e))...)
+        esc(ee)
+    else
+        error("theory is not in form begin a => b; ... end")
+    end
 end
-
 
 
 """
@@ -420,30 +419,30 @@ x = a
 See also: [`@rule`](@ref)
 """
 macro capture(args...)
-  length(args) >= 2 || ArgumentError("@capture requires at least two arguments")
-  slots = args[1:(end - 2)]
-  ex = args[end - 1]
-  lhs = args[end]
-  lhs = macroexpand(__module__, lhs)
-  lhs = rmlines(lhs)
+    length(args) >= 2 || ArgumentError("@capture requires at least two arguments")
+    slots = args[1:(end - 2)]
+    ex = args[end - 1]
+    lhs = args[end]
+    lhs = macroexpand(__module__, lhs)
+    lhs = rmlines(lhs)
 
-  pvars = Symbol[]
-  lhs_term = makepattern(lhs, pvars, slots, __module__)
-  bind = Expr(
-    :block,
-    map(key -> :($(esc(key)) = getindex(__MATCHES__, findfirst((==)($(QuoteNode(key))), $pvars))), pvars)...,
-  )
-  quote
-    $(__source__)
-    lhs_pattern = $(esc(lhs_term))
-    __MATCHES__ = DynamicRule(lhs_pattern, (_lhs_expr, _egraph, pvars...) -> pvars, nothing)($(esc(ex)))
-    if __MATCHES__ !== nothing
-      $bind
-      true
-    else
-      false
+    pvars = Symbol[]
+    lhs_term = makepattern(lhs, pvars, slots, __module__)
+    bind = Expr(
+        :block,
+        map(key -> :($(esc(key)) = getindex(__MATCHES__, findfirst((==)($(QuoteNode(key))), $pvars))), pvars)...,
+    )
+    return quote
+        $(__source__)
+        lhs_pattern = $(esc(lhs_term))
+        __MATCHES__ = DynamicRule(lhs_pattern, (_lhs_expr, _egraph, pvars...) -> pvars, nothing)($(esc(ex)))
+        if __MATCHES__ !== nothing
+            $bind
+            true
+        else
+            false
+        end
     end
-  end
 end
 
 
