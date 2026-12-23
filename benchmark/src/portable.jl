@@ -1,0 +1,83 @@
+struct Operator
+  name::Symbol
+  arity::Int
+  iscall::Bool
+end
+
+function operator(name, args, iscall)
+  name isa Symbol || throw(ArgumentError("expected a fixed symbolic operator"))
+  Operator(name, length(args), iscall)
+end
+
+atom(x::Union{Bool,Int,Symbol}) = x
+atom(x) = throw(ArgumentError("unsupported literal $(typeof(x))"))
+
+isslot(_) = false
+isslot(p::Pat) = p.type === PAT_VARIABLE && p.predicate === Metatheory.alwaystrue
+
+subterms(x) = isexpr(x) ? (iscall(x) ? arguments(x) : children(x)) : ()
+
+constructor(x) = atom(x)
+constructor(x::Expr) = operator(iscall(x) ? operation(x) : head(x), subterms(x), iscall(x))
+function constructor(p::Pat)
+  p.type === PAT_LITERAL && return atom(p.head)
+  p.type === PAT_EXPR || throw(ArgumentError("unsupported predicate or segment $(p.name)"))
+  operator(p.name, p.children, p.iscall)
+end
+
+# MT nests `a + b + c` as `(a + b) + c` when it inserts a term.
+seeded(x) = extract!(EGraph(x), astsize)
+
+isbool(p::Pat) = p.type === PAT_VARIABLE && p.predicate isa Metatheory.Patterns.TypePredicate && p.predicate.x === Bool
+
+rewrites(r::DirectedRule) = ((r.left, r.right),)
+# Rust cannot call Julia, so a Boolean fold becomes one ground rule for each combination of inputs.
+function rewrites(r::DynamicRule)
+  all(isbool, r.left.children) || throw(ArgumentError("unsupported dynamic rule"))
+  inputs = Iterators.product(map(_ -> (false, true), r.patvars)...)
+  map(vec(collect(inputs))) do xs
+    left = Metatheory.Rules.instantiate(r.lhs_original, r.left, xs)
+    (left, atom(r.right_fun(nothing, nothing, xs...)))
+  end
+end
+rewrites(r) = throw(ArgumentError("unsupported $(typeof(r))"))
+
+struct Job
+  case::Case
+  input::Any                      # as MT inserts it
+  mt_rules::Vector{RewriteRule}
+  rules::Vector{Tuple{Any,Any}}   # what egg and egglog run
+  constructors::Dict{String,Union{Operator,Bool,Int,Symbol}}
+  backoff::@NamedTuple{match_limit::Int, ban_length::Int}
+end
+
+function Job(case::Case; backoff = backoff_settings(case.kind == :proof))
+  mt_rules = RewriteRule[]
+  rules = Tuple{Any,Any}[]
+  constructors = Dict{String,Union{Operator,Bool,Int,Symbol}}()
+  for (i, r) in enumerate(case.theory)
+    try
+      for rule in (r isa EqualityRule ? (direct_left_to_right(r), direct_right_to_left(r)) : (r,))
+        push!(mt_rules, rule)
+        for (left, right) in rewrites(rule)
+          isslot(left) && throw(ArgumentError("ungrounded left side"))
+          register!(constructors, left)
+          register!(constructors, right)
+          push!(rules, (left, right))
+        end
+      end
+    catch e
+      e isa ArgumentError || rethrow()
+      throw(ArgumentError("$(case.id) rule $i: $(e.msg)"))
+    end
+  end
+  input = seeded(case.input)
+  try
+    register!(constructors, input)
+  catch e
+    e isa ArgumentError || rethrow()
+    throw(ArgumentError("$(case.id) input: $(e.msg)"))
+  end
+  case.kind == :proof && register!(constructors, true)
+  Job(case, input, mt_rules, rules, constructors, backoff)
+end

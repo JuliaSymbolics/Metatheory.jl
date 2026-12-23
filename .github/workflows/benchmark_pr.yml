@@ -2,106 +2,99 @@ name: Benchmark pull request
 
 on: [pull_request]
 
-permissions:
-  pull-requests: write
+concurrency:
+  group: benchmark-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
 
 jobs:
   Metatheory_vs_egg:
-    runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      JULIA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      report: ${{ steps.summary.outputs.report }}
     steps:
-      - uses: dtolnay/rust-toolchain@stable
-        name: Setup rust toolchain
-
       - uses: actions/checkout@v4
-
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: julia-actions/setup-julia@v2
         with:
-          version: "1"
-
-      - name: Clone egg-benchmark repo
-        run: git clone https://github.com/nmheim/egg-benchmark.git egg-benchmark
-
-      - name: Instantiate julia benchmark dependencies
-        env:
-          JULIA_NUM_THREADS: 2
+          version: '1.13.5'
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.julia/packages
+            ~/.julia/artifacts
+            ~/.cargo/registry
+          key: benchmark-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/benchmark_pr.yml', 'benchmark/Manifest.toml', 'benchmark/rust/Cargo.lock') }}
+      # The cache restores the sources of RustCall but not what its build makes.
+      - name: Install benchmark dependencies
         run: |
-          # Lightweight build step, as sometimes the runner runs out of memory.
-          # The project of egg-benchmark has no compat bounds: without one, the
-          # resolver picks AirspeedVelocity 0.0.1, which does not build on Julia 1.11+.
-          # Unlike `instantiate`, `compat` does not install the General registry.
-          julia --project=./egg-benchmark/scripts \
-            -e 'ENV["JULIA_PKG_PRECOMPILE_AUTO"]=0; import Pkg; Pkg.Registry.add(); Pkg.compat("AirspeedVelocity", "0.6"); Pkg.instantiate()'
-
-      - name: Add ~/.julia/bin to PATH
+          julia --project=benchmark -e 'using Pkg; Pkg.instantiate(); Pkg.build("RustCall")'
+          julia -e 'using Pkg; Pkg.add(name = "AirspeedVelocity", version = "0.6.6"); Pkg.build("AirspeedVelocity")'
+          echo "$HOME/.julia/bin" >> "$GITHUB_PATH"
+      - name: Check answers
+        run: julia --startup-file=no --project=benchmark benchmark/test/runtests.jl
+      # Both revisions run the suite of the head revision, like the Rust engines.
+      - name: Measure Metatheory at both revisions
         run: |
-          echo "$HOME/.julia/bin" >> $GITHUB_PATH
-
-      # `shell: bash` runs with `-o pipefail`: a failure before `tee` fails the step.
-      - name: Run egg benchmarks
-        shell: bash
+          mkdir -p results
+          benchpkg Metatheory --url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --rev="$BASE_SHA,$HEAD_SHA" --bench-on="$HEAD_SHA" --output-dir=results
+      - name: Measure Rust engines and write the table
+        run: julia --startup-file=no --project=benchmark benchmark/table.jl "$BASE_SHA" "$HEAD_SHA" results
+      # An engine that fails its checks fails the job, but its table is still published.
+      - name: Summarize
+        id: summary
+        if: ${{ !cancelled() && hashFiles('results/body.md') != '' }}
         run: |
-          mkdir -p target
-          cd ./egg-benchmark
-          cargo bench 2>&1 | tee ../target/egg-log.txt
-          # cargo bench -- "basic_maths/simpl1"
-          cd ../
+          cat results/body.md >> "$GITHUB_STEP_SUMMARY"
+          echo "report=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-results-${{ github.run_attempt }}
+          path: results/
+          if-no-files-found: ignore
 
-      # Both revisions run the benchmarks of the base revision. Without
-      # `--bench-on`, benchpkg takes them from the default branch, master.
-      - name: Run Metatheory benchmarks
-        shell: bash
-        run: |
-          mkdir -p results target/mt_results
-          benchpkg Metatheory \
-            --rev="${{github.event.pull_request.base.sha}},${{github.event.pull_request.head.sha}}" \
-            --bench-on="${{github.event.pull_request.base.sha}}" \
-            --url=${{ github.event.repository.clone_url }} \
-            --output-dir=results/ --tune \
-            2>&1 | tee target/mt_results/mt-log.txt
-
-      # - name: Create plots from benchmarks
-      #   run: |
-      #     mkdir -p plots
-      #     benchpkgplot Metatheory \
-      #       --rev="${{github.event.repository.default_branch}},${{github.event.pull_request.head.sha}}" \
-      #       --npart=10 --format=png --input-dir=results/ --output-dir=plots/
-
-      # - name: Upload plot as artifact
-      #   uses: actions/upload-artifact@v4
-      #   with:
-      #     name: plots
-      #     path: plots
-
-      - name: Create markdown table from benchmarks
-        run: |
-          julia --project=egg-benchmark/scripts egg-benchmark/scripts/load_results.jl \
-            -b ${{github.event.pull_request.head.sha}} -b "${{github.event.pull_request.base.sha}}" \
-            --mt-results=results/ \
-            --egg-results=egg-benchmark/target/criterion \
-            -o table.md
-          echo '### Benchmark Results' > body.md
-          echo '' >> body.md
-          echo '' >> body.md
-          cat table.md >> body.md
-          cat body.md >> "$GITHUB_STEP_SUMMARY"
-
-      # The token of a pull request from a fork cannot comment: the results are
-      # in the summary of the run.
-      - name: Find Comment
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: peter-evans/find-comment@v3
-        id: fcbenchmark
+  # A separate job, so that the code of the pull request never has the write token.
+  # Pull requests from forks have no write token: their table is in the summary.
+  publish:
+    needs: Metatheory_vs_egg
+    if: >-
+      ${{ !cancelled() && needs.Metatheory_vs_egg.outputs.report == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results-${{ github.run_attempt }}
+          path: results
+      - uses: peter-evans/find-comment@v3
+        id: previous
         with:
           issue-number: ${{ github.event.pull_request.number }}
-          comment-author: "github-actions[bot]"
-          body-includes: Benchmark Results
-
-      - name: Comment on PR
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: peter-evans/create-or-update-comment@v4
+          comment-author: 'github-actions[bot]'
+          body-includes: '### Benchmark Results'
+      - uses: peter-evans/create-or-update-comment@v4
         with:
-          comment-id: ${{ steps.fcbenchmark.outputs.comment-id }}
           issue-number: ${{ github.event.pull_request.number }}
-          body-path: body.md
+          comment-id: ${{ steps.previous.outputs.comment-id }}
+          body-path: results/body.md
           edit-mode: replace
