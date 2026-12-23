@@ -5,7 +5,9 @@
 # its checks.
 
 include("src/Benchmarks.jl")
-using .Benchmarks: Job, RUST_ENGINES, cases, egg_language, measure_rust, native_suite, portable_cases, with_rust
+include("src/RustEngines.jl")
+using .Benchmarks: Job, cases, native_suite, passed, portable_cases, time_cell
+using .RustEngines: RUST_ENGINES, egg_language, measure_rust, with_rust
 using BenchmarkTools: leaves, prettytime
 using JSON, Printf, Statistics
 
@@ -16,12 +18,6 @@ const BASE, HEAD = load(BASE_REV), load(HEAD_REV)
 trial(results, path) = foldl((group, key) -> group["data"][key], path; init = results)
 spread(times) = (quantile(times, 0.75) - quantile(times, 0.25)) / median(times)
 
-function engine_cell(row, mt)
-  isnothing(row.trial) && return row.status
-  t = median(row.trial.times)
-  @sprintf("%s (%.2f×)", prettytime(t), t / mt)
-end
-
 const JOBS = Job.(portable_cases())
 const ENGINES = with_rust(egg_language(JOBS)) do rc
   Dict(job.case.id => [measure_rust(rc, job, engine) for engine in RUST_ENGINES] for job in JOBS)
@@ -31,7 +27,7 @@ function table_row(path)
   base, head = trial(BASE, path), trial(HEAD, path)
   a, b = Float64.(base["times"]), Float64.(head["times"])
   ratio = median(a) / median(b)
-  rust = first(path) == "solve" ? engine_cell.(ENGINES[last(path)], median(b)) : fill("", length(RUST_ENGINES))
+  rust = first(path) == "solve" ? time_cell.(ENGINES[last(path)], median(b)) : fill("", length(RUST_ENGINES))
   cells = [join(path, '/'); rust; prettytime(median(a)); prettytime(median(b));
            @sprintf("%.2f ± %.2f", ratio, ratio * hypot(spread(a), spread(b)));
            @sprintf("%.2f", base["allocs"] / head["allocs"])]
@@ -57,7 +53,7 @@ $(join(table_row.(paths), '\n'))
 write(joinpath(DIR, "body.md"), body)
 print(body)
 
-for (id, rows) in ENGINES, (engine, row) in zip(RUST_ENGINES, rows)
-  row.oracle || @error "$engine failed $id" row.status row.diagnostics
+for (id, results) in ENGINES, (engine, result) in zip(RUST_ENGINES, results)
+  passed(result) || @error "$engine failed $id" result.status result.diagnostics
 end
-all(row -> row.oracle, Iterators.flatten(values(ENGINES))) || exit(1)
+all(passed, Iterators.flatten(values(ENGINES))) || exit(1)

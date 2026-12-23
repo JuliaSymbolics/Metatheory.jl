@@ -1,5 +1,7 @@
-# Local comparisons and the PR table build one grammar, then pass the
-# resulting RustCall bindings to the trial functions.
+module RustEngines
+
+using JSON, RustCall
+using ..Benchmarks: Comparison, Job, Operator, checked_trial, measure_mt, portable_cases, problem, request
 
 const RUST_ENGINES = ("egg-sym", "egg-custom", "egglog")
 const CRATE = normpath(joinpath(@__DIR__, "..", "rust"))
@@ -48,10 +50,7 @@ function with_rust(f, language)
     write(joinpath(dir, "src", "language.rs"), language)
     lock = joinpath(dir, "Cargo.lock")
     original = read(lock)
-    @eval import RustCall
-    rc = Base.invokelatest() do
-      RustCall.load_crate_bindings(dir; build_release = true)
-    end
+    rc = RustCall.load_crate_bindings(dir; build_release = true)
     read(lock) == original || error("RustCall changed Cargo.lock")
     Base.invokelatest(f, rc)
   end
@@ -78,3 +77,62 @@ end
 Run an untimed Rust solve and decode its scalar and pass traces from JSON.
 """
 diagnostics(rc, prepared) = JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))
+
+"""
+    measure_rust(rc, job, engine; samples = 101)
+
+Time one Julia-to-Rust call per sample, including insertion, search, extraction
+and restarts. egglog gets fresh graphs in sample setup.
+"""
+function measure_rust(rc, job, engine; samples = 101)
+  with_prepared(rc, request(job, engine)) do prepared
+    solve_case = rc.solve_case
+    setup() = RustCall.unwrap(rc.stage(prepared))
+    solve() = RustCall.unwrap(solve_case(prepared))
+    checked_trial(job, solve, () -> diagnostics(rc, prepared); setup, samples)
+  end
+end
+
+"""
+    compare(id::AbstractString)
+    compare(theory, input; expected, budgets)
+
+Compare Metatheory with egg and egglog on one problem: a registered case such
+as `"prop_logic/demorgan"`, or your own theory and quoted input.
+
+`expected = true` asks for a proof. Any other `expected` must match the smallest
+term found, including the types of its leaves. `budgets` holds the round limit
+of each pass.
+
+```julia
+using Metatheory
+rules = @theory x y z begin
+  firstof(x, y, z) --> x
+end
+comparison = compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [2])
+comparison["egg-custom"].trial
+```
+
+Index the comparison with `"MT"`, `"egg-sym"`, `"egg-custom"` or `"egglog"`.
+Each result has a `status`, the `diagnostics` of its untimed solves and a
+BenchmarkTools `trial`. An engine that fails a check has a status other than
+`"ok"` and no trial. Unknown cases, unsupported rules or inputs, and invalid
+budgets throw an `ArgumentError`.
+"""
+function compare(id::AbstractString)
+  cases = portable_cases()
+  i = findfirst(case -> case.id == id, cases)
+  isnothing(i) && throw(ArgumentError("unknown or native-only benchmark: $id"))
+  compare(Job(cases[i]))
+end
+
+compare(theory, input; expected, budgets) = compare(Job(problem("local", theory, input; expected, budgets)))
+
+function compare(job::Job)
+  with_rust(egg_language([job])) do rc
+    rust = [engine => measure_rust(rc, job, engine) for engine in RUST_ENGINES]
+    Comparison(job.case.id, ["MT" => measure_mt(job); rust])
+  end
+end
+
+end

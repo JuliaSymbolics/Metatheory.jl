@@ -32,14 +32,14 @@ costs four and `a` costs one.
 tree_cost(x) = 1 + sum(tree_cost, subterms(x); init = 0)
 
 """
-    oracle(c, answer, cost, proved)
+    is_correct(c, answer, cost, proved)
 
 Require the reported cost to match the extracted tree, the proof flag to
 match the task and the typed answer to match the case. The registered sum
 allows regrouping and reordering, but its cost before normalization must
 still match the binary tree MT inserts.
 """
-function oracle(c, answer, cost, proved)
+function is_correct(c, answer, cost, proved)
   cost == tree_cost(answer) || return false
   proved === (c.kind == :proof) || return false
   if c.normalize !== identity
@@ -114,5 +114,5 @@ function check_solve(job, trace)
   end
   (; cost, proved) = last(trace.passes)
   case.kind == :proof && !proved && return "unproved"
-  oracle(case, seed, cost, proved) && trace.scalar == 2cost + proved ? "ok" : "wrong_answer"
+  is_correct(case, seed, cost, proved) && trace.scalar == 2cost + proved ? "ok" : "wrong_answer"
 end

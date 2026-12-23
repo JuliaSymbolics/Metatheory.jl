@@ -55,18 +55,18 @@ end
 
 @testset "wrong answers" begin
   sum = first(B.portable_cases())
-  @test B.oracle(sum, :((d + b) + a), 5, false)
+  @test B.is_correct(sum, :((d + b) + a), 5, false)
   for (answer, cost, proved) in ((:((a + b) + b), 5, false), (:((a + b) + d), 4, false), (:((a + b) + d), 5, true))
-    @test !B.oracle(sum, answer, cost, proved)
+    @test !B.is_correct(sum, answer, cost, proved)
   end
-  @test !B.oracle(fixture(RewriteRule[], :x), 1, 1, true)
-  @test !B.oracle(fixture(RewriteRule[], :x), true, 1, false)
-  @test !B.oracle(fixture(RewriteRule[], :x; expected = :(f(true))), :(f(1)), 2, false)
-  @test !B.oracle(fixture(RewriteRule[], :x; expected = :((a + b) + d)), :((d + b) + a), 5, false)
+  @test !B.is_correct(fixture(RewriteRule[], :x), 1, 1, true)
+  @test !B.is_correct(fixture(RewriteRule[], :x), true, 1, false)
+  @test !B.is_correct(fixture(RewriteRule[], :x; expected = :(f(true))), :(f(1)), 2, false)
+  @test !B.is_correct(fixture(RewriteRule[], :x; expected = :((a + b) + d)), :((d + b) + a), 5, false)
 
   pick = [@rule pick(~x, ~y) --> ~x]
   measure(expected) = B.measure_mt(B.Job(fixture(pick, :(pick(a, b)); expected)); samples = 2)
   right, wrong = measure(:a), measure(:b)
-  @test right.status == "ok" && length(right.trial.times) == 2
-  @test wrong.status == "wrong_answer" && !wrong.oracle && isnothing(wrong.trial)
+  @test B.passed(right) && length(right.trial.times) == 2
+  @test wrong.status == "wrong_answer" && !B.passed(wrong) && isnothing(wrong.trial)
 end

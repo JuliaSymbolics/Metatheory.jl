@@ -1,5 +1,4 @@
-# Local `compare` and the PR table share these measurements. Keep a trial only
-# if the engine passes the same checks before and after timing.
+# Keep a trial only if the engine passes the same checks before and after timing.
 
 """
     trial_for(f, setup = nothing)
@@ -11,8 +10,12 @@ outside the clock.
 trial_for(f, setup = nothing) =
   @benchmarkable $f() setup=(isnothing($setup) || $setup()) evals=1 samples=101 seconds=1.0
 
-result(status, diagnostics, trial = nothing) =
-  (; status, oracle = status == "ok", diagnostics, trial = status == "ok" ? trial : nothing)
+struct Result
+  status::String
+  diagnostics::Any
+  trial::Union{BenchmarkTools.Trial,Nothing}   # nothing unless the status is "ok"
+end
+passed(result::Result) = result.status == "ok"
 
 """
     checked_trial(job, solve, observe; setup = nothing, samples = 101)
@@ -26,77 +29,38 @@ A failed check returns diagnostics without a trial. A warmup mismatch throws.
 function checked_trial(job, solve, observe; setup = nothing, samples = 101)
   before = observe()
   status = check_solve(job, before)
-  status == "ok" || return result(status, (; before))
+  status == "ok" || return Result(status, (; before), nothing)
   isnothing(setup) || setup()
   solve() == before.scalar || error("$(job.case.id): warmup mismatch")
   trial = BenchmarkTools.run(trial_for(solve, setup); samples)
   after = observe()
-  result(check_solve(job, after), (; before, after), trial)
+  status = check_solve(job, after)
+  Result(status, (; before, after), status == "ok" ? trial : nothing)
 end
 
-"""
-    measure_mt(job; samples = 101)
-
-Time the portable MT solve, collecting full traces separately.
-"""
 measure_mt(job; samples = 101) = checked_trial(job, () -> mt_solve(job), () -> mt_diagnostics(job); samples)
 
-"""
-    measure_rust(rc, job, engine; samples = 101)
+struct Comparison
+  id::String
+  results::Vector{Pair{String,Result}}   # MT first
+end
+passed(comparison::Comparison) = all(passed ∘ last, comparison.results)
+function Base.getindex(comparison::Comparison, engine)
+  i = findfirst(==(engine) ∘ first, comparison.results)
+  isnothing(i) ? throw(KeyError(engine)) : last(comparison.results[i])
+end
 
-Time one Julia-to-Rust call per sample, including insertion, search, extraction
-and restarts. egglog gets fresh graphs in sample setup.
-"""
-function measure_rust(rc, job, engine; samples = 101)
-  with_prepared(rc, request(job, engine)) do prepared
-    solve_case = rc.solve_case
-    setup() = RustCall.unwrap(rc.stage(prepared))
-    solve() = RustCall.unwrap(solve_case(prepared))
-    checked_trial(job, solve, () -> diagnostics(rc, prepared); setup, samples)
+function time_cell(result, mt_time = nothing)
+  passed(result) || return result.status
+  t = median(result.trial.times)
+  isnothing(mt_time) ? prettytime(t) : @sprintf("%s (%.2f×)", prettytime(t), t / mt_time)
+end
+
+function Base.show(io::IO, ::MIME"text/plain", comparison::Comparison)
+  (_, mt), engines... = comparison.results
+  mt_time = passed(mt) ? median(mt.trial.times) : nothing
+  print(io, comparison.id, "\n  ", rpad("MT", 12), time_cell(mt))
+  for (engine, result) in engines
+    print(io, "\n  ", rpad(engine, 12), time_cell(result, mt_time))
   end
 end
-
-function compare(job::Job)
-  with_rust(egg_language((job,))) do rc
-    rows = Dict{String,NamedTuple}("MT" => measure_mt(job))
-    for engine in RUST_ENGINES
-      rows[engine] = measure_rust(rc, job, engine)
-    end
-    rows
-  end
-end
-
-"""
-    compare(id::AbstractString)
-    compare(theory, input; expected, budgets)
-
-Compare four runs of the same rewrite problem. Pass a registered case name
-such as `"prop_logic/demorgan"` or supply a Julia theory and a quoted input.
-
-For your own case, `expected = true` requires a proof; otherwise the extracted
-term must match `expected`, including leaf types. Give one positive integer
-round limit per pass in `budgets`.
-
-```julia
-using Metatheory
-rules = @theory x y z begin
-  firstof(x, y, z) --> x
-end
-rows = Benchmarks.compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [2])
-rows["egg-custom"].status
-```
-
-Return a dictionary keyed by `"MT"`, `"egg-sym"`, `"egg-custom"` and `"egglog"`.
-Each row has a `status`, a Boolean `oracle`, untimed `diagnostics`
-and a BenchmarkTools `trial`. A failed check gives a status other than `"ok"`,
-`oracle = false` and `trial = nothing`. Unknown or native-only names, unsupported
-syntax, and empty or nonpositive budgets raise `ArgumentError`.
-"""
-function compare(id::AbstractString)
-  records = portable_cases()
-  i = findfirst(c -> c.id == id, records)
-  isnothing(i) && throw(ArgumentError("unknown or native-only benchmark: $id"))
-  compare(Job(records[i]))
-end
-
-compare(theory, input; expected, budgets) = compare(Job(problem("local", theory, input; expected, budgets)))
