@@ -1,7 +1,7 @@
 # Local comparisons and CI take their theories, answers and limits from this
 # registry. The native suite also uses the cases that need Julia-specific data.
 
-const EXAMPLES = ("prove", "basic_maths_theory", "propositional_logic_theory", "calculational_logic_theory",
+const EXAMPLES = ("basic_maths_theory", "propositional_logic_theory", "calculational_logic_theory",
                   "while_superinterpreter_theory")
 example(name) = joinpath(@__DIR__, "..", "..", "examples", name * ".jl")
 foreach(name -> include(example(name)), EXAMPLES)

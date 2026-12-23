@@ -1,6 +1,27 @@
 # Trials time a small scalar result. These checks use separate, untimed
 # observations to decide whether MT or a Rust engine earned a trial.
 
+# Rewrite `ex` with theory `t`, using a fresh e-graph for each entry of `timeouts`. A pass starts from the
+# smallest term of the pass before. Stop once `goal` is proved equal to the input. Without a goal, run one pass.
+function solve(on_pass, t, ex, timeouts, params; goal = nothing, poll = true)
+  proving = !isnothing(goal)
+  for timeout in timeouts
+    g = EGraph(ex)
+    target = proving ? addexpr!(g, goal) : g.root
+    reached = (g::EGraph) -> proving && in_same_class(g, g.root, target)
+    initial_proved = reached(g)
+    params.timeout = timeout
+    params.goal = poll ? reached : (::EGraph) -> false
+    report = poll && initial_proved ? nothing : saturate!(g, t, params)
+    proved = reached(g)
+    term = extract!(g, astsize)
+    on_pass((; g, report, seed = ex, term, initial_proved, proved))
+    ex = term
+    (proved || !proving) && break
+  end
+  ex
+end
+
 """
     tree_cost(x)
 
@@ -44,14 +65,15 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
   params = backoff_params(job.backoff, node_limit(job.profile))
   goal = job.c.kind == :proof ? true : nothing
   solve(job.mt_rules, job.c.input, budgets, params; goal, poll = job.profile == "solve") do pass
-    (; g, report, cost, initial_proved, proved) = pass
+    (; g, report, term, initial_proved, proved) = pass
+    cost = tree_cost(term)
     stop, rounds = isnothing(report) ? (:initial, 0) : (report.reason, report.iterations)
     scalar = UInt64(2cost + proved)
     resource_limit = stop in (:eclasslimit, :enodelimit, :timelimit)
     if !isnothing(passes)
       partial = stop == :enodelimit
       push!(passes, (; seed = render(seeded(pass.seed)), initial_proved, proved,
-                      answer = render(pass.term),
+                      answer = render(term),
                       cost, rounds = rounds - partial, partial, stop = string(stop), resource_limit,
                       nodes = length(g.memo), classes = length(g.classes)))
     elseif resource_limit
