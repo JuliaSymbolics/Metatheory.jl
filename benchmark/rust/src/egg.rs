@@ -6,8 +6,8 @@
 
 use crate::{Backoff, Request};
 use ::egg::{
-    AstSize, BackoffScheduler, Extractor, FromOp, Id, Language, Pattern, PatternAst, RecExpr,
-    Rewrite, Runner, StopReason, Symbol, SymbolLang,
+    AstSize, BackoffScheduler, Extractor, Id, Language, Pattern, PatternAst, RecExpr, Rewrite,
+    Runner, StopReason, Symbol, SymbolLang,
 };
 use serde_json::{json, Value};
 use std::{fmt, hint::black_box, str::FromStr};
@@ -56,53 +56,6 @@ impl From<Custom> for SymbolLang {
     }
 }
 
-/// Parse one whole portable expression, allowing `?v` followed by digits only
-/// in patterns. Check tokens and balanced grouping first: egg's reader can
-/// accept a valid prefix. The generated grammar checks names and arities.
-fn parse<L: FromOp>(text: &str, pattern: bool) -> Result<RecExpr<L>, String>
-where
-    L::Error: fmt::Display,
-{
-    let mut rest = text.trim();
-    let mut depth = 0usize;
-    while let Some(&first) = rest.as_bytes().first() {
-        match first {
-            b'(' => {
-                depth += 1;
-                rest = &rest[1..];
-            }
-            b')' => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or("unexpected closing parenthesis")?;
-                rest = &rest[1..];
-            }
-            _ => {
-                let end = rest
-                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | ')'))
-                    .unwrap_or(rest.len());
-                let (token, tail) = rest.split_at(end);
-                let slot = pattern
-                    && token.strip_prefix("?v").is_some_and(|digits| {
-                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-                    });
-                if !slot && !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                    return Err(format!("invalid portable token {token:?}"));
-                }
-                rest = tail;
-            }
-        }
-        rest = rest.trim_start();
-        if depth == 0 && !rest.is_empty() {
-            return Err("trailing input after expression".into());
-        }
-    }
-    if depth != 0 {
-        return Err("missing closing parenthesis".into());
-    }
-    text.parse::<RecExpr<L>>().map_err(|e| e.to_string())
-}
-
 /// Parsed seed, optional goal, ordered rewrites and limits reused across solves.
 /// `L` chooses the stored node representation, not a different set of rules.
 pub(super) struct Recipe<L: Language> {
@@ -122,20 +75,23 @@ impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L
     /// variables.
     pub(super) fn new(req: &Request) -> Result<Self, String> {
         let expr = |text: &str| {
-            parse::<Custom>(text, false).map(|ast| ast.into_iter().map(L::from).collect())
+            text.parse::<RecExpr<Custom>>()
+                .map(|ast| ast.into_iter().map(L::from).collect())
+                .map_err(|e| e.to_string())
         };
         let pattern = |text: &str| {
             use ::egg::ENodeOrVar::{ENode, Var};
-            parse::<::egg::ENodeOrVar<Custom>>(text, true).map(|ast| {
-                let ast: PatternAst<L> = ast
-                    .into_iter()
-                    .map(|node| match node {
-                        ENode(node) => ENode(L::from(node)),
-                        Var(var) => Var(var),
-                    })
-                    .collect();
-                Pattern::new(ast)
-            })
+            let ast = text
+                .parse::<PatternAst<Custom>>()
+                .map_err(|e| e.to_string())?;
+            let ast: PatternAst<L> = ast
+                .into_iter()
+                .map(|node| match node {
+                    ENode(node) => ENode(L::from(node)),
+                    Var(var) => Var(var),
+                })
+                .collect();
+            Ok::<_, String>(Pattern::new(ast))
         };
         let input = expr(&req.input).map_err(|e| format!("input: {e}"))?;
         let goal = req

@@ -5,7 +5,8 @@
 # its checks.
 
 include("src/Benchmarks.jl")
-using .Benchmarks: RUST_KINDS, cases, egg_language, measure_rust, native_suite, portable_cases, portable_job, with_rust
+using .Benchmarks:
+  RUST_ENGINES, cases, egg_language, measure_rust, native_suite, portable_cases, portable_job, with_rust
 using BenchmarkTools: leaves, prettytime
 using JSON, Printf, Statistics
 
@@ -24,14 +25,14 @@ end
 
 const JOBS = portable_job.(portable_cases())
 const ENGINES = with_rust(egg_language(JOBS)) do rc
-  Dict(job.c.id => [measure_rust(rc, job, kind) for (_, kind) in RUST_KINDS] for job in JOBS)
+  Dict(job.c.id => [measure_rust(rc, job, engine) for engine in RUST_ENGINES] for job in JOBS)
 end
 
 function table_row(path)
   base, head = trial(BASE, path), trial(HEAD, path)
   a, b = Float64.(base["times"]), Float64.(head["times"])
   ratio = median(a) / median(b)
-  rust = first(path) == "solve" ? engine_cell.(ENGINES[last(path)], median(b)) : fill("", length(RUST_KINDS))
+  rust = first(path) == "solve" ? engine_cell.(ENGINES[last(path)], median(b)) : fill("", length(RUST_ENGINES))
   cells = [join(path, '/'); rust; prettytime(median(a)); prettytime(median(b));
            @sprintf("%.2f ± %.2f", ratio, ratio * hypot(spread(a), spread(b)));
            @sprintf("%.2f", base["allocs"] / head["allocs"])]
@@ -40,7 +41,7 @@ end
 
 paths = [first.(leaves(native_suite(cases()))); [["time_to_load"]]]
 sort!(paths; by = path -> (first(path) != "solve", path))
-header = ["Case"; collect(first.(RUST_KINDS)); "MT base"; "MT head"; "base/head"; "allocs base/head"]
+header = ["Case"; RUST_ENGINES...; "MT base"; "MT head"; "base/head"; "allocs base/head"]
 body = """
 ### Benchmark Results
 
@@ -57,7 +58,7 @@ $(join(table_row.(paths), '\n'))
 write(joinpath(DIR, "body.md"), body)
 print(body)
 
-for (id, rows) in ENGINES, ((name, _), row) in zip(RUST_KINDS, rows)
-  row.oracle || @error "$name failed $id" row.status row.diagnostics
+for (id, rows) in ENGINES, (engine, row) in zip(RUST_ENGINES, rows)
+  row.oracle || @error "$engine failed $id" row.status row.diagnostics
 end
 all(row -> row.oracle, Iterators.flatten(values(ENGINES))) || exit(1)

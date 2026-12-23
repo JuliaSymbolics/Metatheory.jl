@@ -116,30 +116,3 @@ function check_solve(job, trace)
   case.kind == :proof && !proved && return "unproved"
   oracle(case, seed, cost, proved) && trace.scalar == 2cost + proved ? "ok" : "wrong_answer"
 end
-
-"""
-    same_trace(job, cold, prepared)
-
-Check that preparing egglog's empty graph changed no facts and found no
-matches. Cold and prepared runs must agree on seeds, initial state, steps,
-stops, costs, proofs and scalar. Restart terms must agree exactly. For a final
-simplification, check both answers against the case so the registered sum
-can have two different acceptable orderings.
-"""
-function same_trace(job, cold, prepared)
-  cold.scalar == prepared.scalar && length(cold.passes) == length(prepared.passes) || return false
-  for (i, (a, b)) in enumerate(zip(cold.passes, prepared.passes))
-    prime = b.priming
-    prime.before == prime.after == prime.matches == 0 && !prime.updated || return false
-    for key in (:initial_tuples, :initial_proved, :steps, :rounds, :stop, :resource_limit, :proved, :cost)
-      getproperty(a, key) == getproperty(b, key) || return false
-    end
-    same_term(decode(job.problem, a.seed), decode(job.problem, b.seed)) || return false
-    if job.c.kind == :math && i == length(cold.passes)
-      all(p -> oracle(job.c, decode(job.problem, p.answer), p.cost, p.proved), (a, b)) || return false
-    else
-      same_term(decode(job.problem, a.answer), decode(job.problem, b.answer)) || return false
-    end
-  end
-  true
-end

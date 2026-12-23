@@ -20,11 +20,20 @@ struct Backoff {
     ban_length: usize,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Engine {
+    EggSym,
+    EggCustom,
+    Egglog,
+}
+
 /// One job from Julia, with shared search limits and two spellings of its terms.
-/// Both egg variants read `input`, `goal` and `rules`. Egglog installs the
-/// `declarations` and reads the initial facts from `seed`.
+/// Both egg variants read `input`, `goal` and `rules`. egglog installs the
+/// `declarations` and inserts `seed`.
 #[derive(Deserialize)]
 struct Request {
+    engine: Engine,
     id: String,
     budgets: Vec<usize>,
     backoff: Backoff,
@@ -63,49 +72,39 @@ pub struct Prepared {
 
 #[julia]
 impl Prepared {
-    /// Validate a JSON request and prepare the selected engine before timing.
-    ///
-    /// Kinds 0 and 1 select egg's `SymbolLang` and fixed-arity `Custom` nodes.
-    /// Kind 2 is cold egglog, used to check kind 3 (prepared egglog). Only
-    /// kinds 0, 1 and 3 contribute Rust timings.
+    /// Parse a JSON request for the engine it names.
     #[julia]
-    pub fn new(kind: u64, data: &[u8]) -> Result<Self, String> {
-        let req: Request = serde_json::from_slice(data).map_err(|e| format!("request: {e}"))?;
-        let inner = match kind {
-            0 => Recipe::new(&req).map(Work::Sym),
-            1 => Recipe::new(&req).map(Work::Custom),
-            2 | 3 => LogCase::new(&req, kind == 3).map(|log| Work::Log(Box::new(log))),
-            _ => Err(format!("unknown engine {kind}")),
+    pub fn new(request: &str) -> Result<Self, String> {
+        let req: Request = serde_json::from_str(request).map_err(|e| format!("request: {e}"))?;
+        let inner = match req.engine {
+            Engine::EggSym => Recipe::new(&req).map(Work::Sym),
+            Engine::EggCustom => Recipe::new(&req).map(Work::Custom),
+            Engine::Egglog => LogCase::new(&req).map(|log| Work::Log(Box::new(log))),
         }
         .map_err(|e| format!("{}: {e}", req.id))?;
         Ok(Self { inner })
     }
 
-    /// Allocate fresh egglog passes for `n` solves outside the timed region.
-    /// Return the count or fail for a non-egglog handle or unused staged solves.
+    /// Prepare fresh egglog graphs for the next solve. Egg has nothing to prepare.
     #[julia]
-    pub fn stage_egglog(&mut self, n: u64) -> Result<u64, String> {
-        let Work::Log(recipe) = &mut self.inner else {
-            return Err("expected an egglog recipe".into());
-        };
-        recipe.stage(n)?;
-        Ok(n)
+    pub fn stage(&mut self) -> Result<(), String> {
+        match &mut self.inner {
+            Work::Log(log) => log.stage(),
+            _ => Ok(()),
+        }
     }
 
     /// Run one timed solve without collecting a trace. Return twice the tree
-    /// cost plus one if proved. Egglog consumes one previously staged solve.
+    /// cost plus one if proved. egglog consumes the staged graphs.
     #[julia]
     pub fn solve_case(&mut self) -> Result<u64, String> {
         self.inner.solve(None)
     }
 
-    /// Run an untimed solve and return the scalar and per-pass evidence as JSON.
-    /// Egglog diagnostics stage their own graphs; do not stage them in Julia.
+    /// Stage and run an untimed solve. Return its scalar and a trace of each pass as JSON.
     #[julia]
     pub fn diagnostics(&mut self) -> Result<String, String> {
-        if let Work::Log(recipe) = &mut self.inner {
-            recipe.stage(1)?;
-        }
+        self.stage()?;
         let mut passes = Vec::new();
         let scalar = self.inner.solve(Some(&mut passes))?;
         Ok(json!({"scalar": scalar, "passes": passes}).to_string())

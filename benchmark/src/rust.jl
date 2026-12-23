@@ -1,14 +1,7 @@
 # Local comparisons and the PR table build one grammar, then pass the
 # resulting RustCall bindings to the trial functions.
 
-"""
-    RUST_KINDS
-
-Map scored Rust rows to `Prepared` kinds: 0 stores symbols, 1 stores fixed-arity
-egg nodes and 3 runs prepared egglog. Kind 2 is cold egglog, used only to
-check the prepared run.
-"""
-const RUST_KINDS = ("egg-sym" => 0, "egg-custom" => 1, "egglog" => 3)
+const RUST_ENGINES = ("egg-sym", "egg-custom", "egglog")
 const CRATE = normpath(joinpath(@__DIR__, "..", "rust"))
 
 """
@@ -64,36 +57,24 @@ function with_rust(f, language)
   end
 end
 
-prepare(rc, kind, payload) = RustCall.unwrap(rc.Prepared(UInt64(kind), Vector{UInt8}(codeunits(payload))))
-
 """
-    with_prepared(f, rc, kind, payload)
+    with_prepared(f, rc, request)
 
 Parse one JSON request into a Rust handle and return `f(handle)`. Finalize
 the handle even if `f` throws. The handle is valid only during the callback.
 """
-function with_prepared(f, rc, kind, payload)
-  p = prepare(rc, kind, payload)
+function with_prepared(f, rc, request)
+  prepared = RustCall.unwrap(rc.Prepared(request))
   try
-    f(p)
+    f(prepared)
   finally
-    finalize(p)
+    finalize(prepared)
   end
 end
 
 """
-    stage_egglog(rc, p, n = 1)
-
-Prepare fresh graphs and schedulers for `n` solves outside the timed call.
-Each solve consumes one set of passes. Staging again with unused sets is an
-error.
-"""
-stage_egglog(rc, p, n = 1) = RustCall.unwrap(rc.stage_egglog(p, UInt64(n)))
-
-"""
-    diagnostics(rc, p)
+    diagnostics(rc, prepared)
 
 Run an untimed Rust solve and decode its scalar and pass traces from JSON.
-Egglog stages its own graphs for this call, independently of timed samples.
 """
-diagnostics(rc, p) = JSON.parse(RustCall.unwrap(rc.diagnostics(p)))
+diagnostics(rc, prepared) = JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))

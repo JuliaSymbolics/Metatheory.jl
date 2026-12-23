@@ -71,10 +71,10 @@ function decode(problem, text)
 end
 
 """
-    request(job)
+    request(job, engine)
 
-Build the data sent to Rust for one job. Both egg runs get pairs of patterns.
-Egglog gets a datatype, a root function, named rewrites and separate seed text.
+Write the JSON sent to Rust for one job. Both egg runs read pairs of patterns.
+egglog reads a datatype, a root function, named rewrites and the input.
 For example, `firstof(x, y, z) --> x` as the first rule becomes:
 
 ```text
@@ -85,7 +85,7 @@ egglog  (rewrite (C3x66697273746f66 v1 v2 v3) v1 :name "r1")
 `C3` means a call with three arguments. The patterns, declarations and input
 are generated per job; the fixed-arity Rust grammar is shared across jobs.
 """
-function request(job)
+function request(job, engine)
   (; c, problem, backoff) = job
   input = render(problem.input)
   goal = isnothing(problem.goal) ? nothing : render(problem.goal)
@@ -100,18 +100,13 @@ function request(job)
   for (i, (left, right)) in enumerate(problem.rules)
     println(decl, "(rewrite ", render(left, true), ' ', render(right, true), " :name \"r$i\")")
   end
-  seed = "(set (BenchRoot) $(render(problem.input, true)))\n"
-  isnothing(goal) || (seed *= render(problem.goal, true) * "\n")
-  (; id = c.id, budgets = c.budgets, backoff, node_limit = NODE_LIMIT, input, goal,
-     rules, declarations = String(take!(decl)), seed)
+  JSON.json((; engine, id = c.id, budgets = c.budgets, backoff, node_limit = NODE_LIMIT, input, goal, rules,
+               declarations = String(take!(decl)), seed = render(problem.input, true)))
 end
 
 """
     portable_job(c)
 
-Pair a case and its translated rules with the JSON request sent to Rust.
+Pair a case with its translated rules and backoff settings.
 """
-function portable_job(c)
-  job = (; c, lower(c)..., backoff = backoff_settings(c.kind == :proof))
-  (; job..., payload = JSON.json(request(job)))
-end
+portable_job(c) = (; c, lower(c)..., backoff = backoff_settings(c.kind == :proof))

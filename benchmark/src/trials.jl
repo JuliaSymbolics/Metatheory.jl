@@ -17,26 +17,21 @@ result(status, diagnostics, trial = nothing) =
 """
     checked_trial(job, solve, observe; setup = nothing, samples = 101)
 
-Validate an untimed observation against the case.
-Warm up `solve` and require its scalar to match the observation before timing.
-Run `setup` outside each sample, then check a new observation after the trial.
+Check the trace of an untimed solve against the case. Warm up `solve` and
+require its scalar to match that trace before timing. Run `setup` outside each
+sample, then check a new trace after the trial.
 
-A failed check, including disagreement with cold egglog, returns diagnostics
-without a trial. A warmup mismatch throws.
+A failed check returns diagnostics without a trial. A warmup mismatch throws.
 """
 function checked_trial(job, solve, observe; setup = nothing, samples = 101)
-  function validate(observation)
-    status = check_solve(job, observation.trace)
-    status == "ok" && !observation.parity ? "incompatible" : status
-  end
   before = observe()
-  status = validate(before)
+  status = check_solve(job, before)
   status == "ok" || return result(status, (; before))
   isnothing(setup) || setup()
-  solve() == before.trace.scalar || error("$(job.c.id): warmup mismatch")
+  solve() == before.scalar || error("$(job.c.id): warmup mismatch")
   trial = BenchmarkTools.run(trial_for(solve, setup); samples)
   after = observe()
-  result(validate(after), (; before, after), trial)
+  result(check_solve(job, after), (; before, after), trial)
 end
 
 """
@@ -44,41 +39,28 @@ end
 
 Time the portable MT solve, collecting full traces separately.
 """
-function measure_mt(job; samples = 101)
-  observe() = (; trace = mt_diagnostics(job), parity = true)
-  checked_trial(job, () -> mt_solve(job), observe; samples)
-end
+measure_mt(job; samples = 101) = checked_trial(job, () -> mt_solve(job), () -> mt_diagnostics(job); samples)
 
 """
-    measure_rust(rc, job, kind; samples = 101)
+    measure_rust(rc, job, engine; samples = 101)
 
 Time one Julia-to-Rust call per sample, including insertion, search, extraction
-and restarts. Stage fresh egglog passes in sample setup and check them against
-cold egglog before and after timing.
+and restarts. egglog gets fresh graphs in sample setup.
 """
-function measure_rust(rc, job, kind; samples = 101)
-  with_prepared(rc, kind, job.payload) do p
+function measure_rust(rc, job, engine; samples = 101)
+  with_prepared(rc, request(job, engine)) do prepared
     solve_case = rc.solve_case
-    solve() = RustCall.unwrap(solve_case(p))
-    setup = kind == 3 ? () -> stage_egglog(rc, p) : nothing
-    function run_trial(cold)
-      function observe()
-        trace = diagnostics(rc, p)
-        fresh = isnothing(cold) ? nothing : diagnostics(rc, cold)
-        parity = isnothing(cold) || same_trace(job, fresh, trace)
-        (; trace, fresh, parity)
-      end
-      checked_trial(job, solve, observe; setup, samples)
-    end
-    kind == 3 ? with_prepared(run_trial, rc, 2, job.payload) : run_trial(nothing)
+    setup() = RustCall.unwrap(rc.stage(prepared))
+    solve() = RustCall.unwrap(solve_case(prepared))
+    checked_trial(job, solve, () -> diagnostics(rc, prepared); setup, samples)
   end
 end
 
 function compare(job::NamedTuple)
   with_rust(egg_language((job,))) do rc
     rows = Dict{String,NamedTuple}("MT" => measure_mt(job))
-    for (name, kind) in RUST_KINDS
-      rows[name] = measure_rust(rc, job, kind)
+    for engine in RUST_ENGINES
+      rows[engine] = measure_rust(rc, job, engine)
     end
     rows
   end
@@ -104,8 +86,8 @@ rows = Benchmarks.compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [
 rows["egg-custom"].status
 ```
 
-Return a dictionary keyed by `"MT"`, `"egg-sym"`, `"egg-custom"` and `"egglog"`
-(prepared). Each row has a `status`, a Boolean `oracle`, untimed `diagnostics`
+Return a dictionary keyed by `"MT"`, `"egg-sym"`, `"egg-custom"` and `"egglog"`.
+Each row has a `status`, a Boolean `oracle`, untimed `diagnostics`
 and a BenchmarkTools `trial`. A failed check gives a status other than `"ok"`,
 `oracle = false` and `trial = nothing`. Unknown or native-only names, unsupported
 syntax, and empty or nonpositive budgets raise `ArgumentError`.

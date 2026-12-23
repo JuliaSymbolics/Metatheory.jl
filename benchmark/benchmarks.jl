@@ -20,7 +20,7 @@ function main(id)
   rows = compare(id)
   mt = rows["MT"].trial
   isnothing(mt) || (mt = median(mt))
-  for name in ("MT", first.(Benchmarks.RUST_KINDS)...)
+  for name in ("MT", Benchmarks.RUST_ENGINES...)
     row = rows[name]
     if isnothing(row.trial)
       println(name, ": ", row.status)
