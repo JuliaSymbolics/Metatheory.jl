@@ -1,5 +1,4 @@
 # Run with `julia --startup-file=no --project=benchmark benchmark/test/runtests.jl`.
-# No Rust build: the measurements themselves run and check every engine.
 
 using Test, Metatheory
 include("../src/Benchmarks.jl")
@@ -70,3 +69,5 @@ end
   @test B.passed(right) && length(right.trial.times) == 2
   @test wrong.status == "wrong_answer" && !B.passed(wrong) && isnothing(wrong.trial)
 end
+
+include("engines.jl")
