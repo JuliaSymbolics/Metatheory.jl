@@ -1,4 +1,4 @@
-# Local comparisons and the Rust worker build one grammar, then pass the
+# Local comparisons and the PR table build one grammar, then pass the
 # resulting RustCall bindings to the trial functions.
 
 """
@@ -15,14 +15,13 @@ const CRATE = normpath(joinpath(@__DIR__, "..", "rust"))
     egg_language(jobs)
 
 Emit one fixed-arity egg enum for the sorted union of operator signatures
-across supported jobs. Both egg representations parse through it. Booleans
+across jobs. Both egg representations parse through it. Booleans
 have dedicated variants; generic leaves let symbols and integers change
 without changing the grammar.
 """
 function egg_language(jobs)
   signatures = Dict{String,Int}()
   for job in jobs
-    isnothing(job.problem) && continue
     for (key, op) in job.problem.constructors
       op isa Operator && (signatures[key] = op.arity)
     end

@@ -4,18 +4,11 @@
 """
     tree_cost(x)
 
-Count one node per literal or application, counting shared subtrees on each
-occurrence. A call's callee names the node and is not another child. Thus
-`firstof(a, b, c)` costs four and `a` costs one.
+Count the nodes of an answer to check the cost an engine reports for it. A
+call's callee names the node and is not another child: `firstof(a, b, c)`
+costs four and `a` costs one.
 """
-function tree_cost(x)
-  x isa Expr || return 1
-  cost = 1
-  for i in (x.head === :call ? 2 : 1):length(x.args)
-    cost += tree_cost(x.args[i])
-  end
-  cost
-end
+tree_cost(x) = 1 + sum(tree_cost, subterms(x); init = 0)
 
 """
     oracle(c, answer, cost, proved)
@@ -37,7 +30,7 @@ end
 """
     mt_solve(job, passes = nothing, budgets = job.c.budgets)
 
-Run MT on the expanded Julia rules. Each pass gets a fresh graph. If the goal
+Run MT on the directed Julia rules. Each pass gets a fresh graph. If the goal
 remains unproved, seed the next pass with the smallest extracted expression.
 A round is a search, application and rebuild iteration. MT can detect a proof
 during application; `"fixed-2"` omits that early goal check.
@@ -47,38 +40,23 @@ collection, also record the seed, answer, cost, rounds and stop for each pass.
 A resource stop is recorded there but throws on the timed path.
 """
 function mt_solve(job, passes = nothing, budgets = job.c.budgets)
-  ex = job.c.input
-  proof = job.c.kind == :proof
-  poll = proof && job.profile == "solve"
   scalar = UInt64(0)
-  for cap in budgets
-    g = EGraph(ex)
-    goal = proof ? addexpr!(g, true) : nothing
-    reached = (graph::EGraph) -> in_same_class(graph, graph.root, goal)
-    initial_proved = proof && reached(g)
-    stop, rounds = :initial, 0
-    if !(poll && initial_proved)
-      params = backoff_params(cap, job.backoff, node_limit(job.profile))
-      poll && (params.goal = reached)
-      report = saturate!(g, job.mt_rules, params)
-      stop, rounds = report.reason, report.iterations
-    end
-    proved = proof && reached(g)
-    answer = extract!(g, astsize)
-    cost = tree_cost(answer)
+  params = backoff_params(job.backoff, node_limit(job.profile))
+  goal = job.c.kind == :proof ? true : nothing
+  solve(job.mt_rules, job.c.input, budgets, params; goal, poll = job.profile == "solve") do pass
+    (; g, report, cost, initial_proved, proved) = pass
+    stop, rounds = isnothing(report) ? (:initial, 0) : (report.reason, report.iterations)
     scalar = UInt64(2cost + proved)
     resource_limit = stop in (:eclasslimit, :enodelimit, :timelimit)
     if !isnothing(passes)
       partial = stop == :enodelimit
-      push!(passes, (; seed = render(ground_term(ex; seed = true)), initial_proved, proved,
-                      answer = render(ground_term(answer)),
+      push!(passes, (; seed = render(seeded(pass.seed)), initial_proved, proved,
+                      answer = render(pass.term),
                       cost, rounds = rounds - partial, partial, stop = string(stop), resource_limit,
                       nodes = length(g.memo), classes = length(g.classes)))
     elseif resource_limit
       error("MT resource limit: $stop")
     end
-    (proved || !proof) && break
-    ex = answer
   end
   scalar
 end
@@ -111,7 +89,7 @@ function check_solve(job, d, control = nothing)
   p = last(d.passes)
   any(t -> t.resource_limit, d.passes) && return "resource_limit"
   length(d.passes) <= length(c.budgets) || return "error"
-  seed = decode(job.problem, render(job.problem.input))
+  seed = job.problem.input
   for (i, pass) in enumerate(d.passes)
     same_term(decode(job.problem, pass.seed), seed) && 0 <= pass.rounds <= c.budgets[i] || return "error"
     seed = decode(job.problem, pass.answer)

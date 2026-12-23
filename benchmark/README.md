@@ -13,7 +13,7 @@ julia --project=benchmark benchmark/benchmarks.jl prop_logic/demorgan
 ```
 
 The first run can take a while to compile Julia and Rust code. The command
-prints the median time per warm call in nanoseconds (ns). Each ratio is the
+prints the median time per warm call. Each ratio is the
 competitor's median divided by Metatheory's: **2×** means the competitor took
 twice as long, so Metatheory was faster. **0.5×** means the competitor was
 faster. A status instead of a time means there is no score, not a slow score.
@@ -49,8 +49,11 @@ flowchart TD
 
 The [case registry](src/cases.jl) pairs a theory and input with an expected
 answer and round limits. [Rule expansion](src/portable.jl) turns each equality
-into two directed rules. The [encoder](src/encoding.jl) infers operators and
-their argument counts from the input, proof goal and both sides of every rule.
+into two directed rules. MT evaluates Boolean folds such as
+`(p::Bool && q::Bool) => (p && q)` in Julia. egg and egglog cannot, so they get
+one rule for each combination of inputs, such as `true && false --> false`.
+The [encoder](src/encoding.jl) infers operators and their argument counts from
+the input, proof goal and both sides of every rule.
 
 There are **four runs**. They share the problem, not necessarily the order of
 search or the number of rounds:
@@ -100,8 +103,7 @@ problem("demo/first", rules, :(firstof(a, b, c)); expected = :a, budgets = [2],
         passes = 1, timeout = 2)
 ```
 
-`passes` and `timeout` are for native regression tests only. Update the
-registry counts in [test/native.jl](test/native.jl) when adding a case.
+`passes` and `timeout` are for native regression tests only.
 
 ### Run MT only
 
@@ -142,49 +144,34 @@ egglog run checks the prepared result; it is not a fifth timed row.
 
 A failed check before or after timing leaves that run without a trial or ratio.
 Local `compare` rejects unsupported inputs, such as a rule with a Julia predicate.
-CI records unsupported cases as unscored failures. All required runs must pass;
-speed alone never fails CI.
+CI fails if an engine fails its checks. Speed alone never fails CI.
 
 ## Run the checks
 
-Fetch the locked Rust dependencies and run the benchmark contract tests:
+The tests check Metatheory's answer to every registered case, the encoding,
+unsupported rules and wrong answers. They do not build Rust; each comparison
+checks the engines it runs.
 
 ```sh
-cargo fetch --locked --manifest-path benchmark/rust/Cargo.toml
 julia --startup-file=no --project=benchmark benchmark/test/runtests.jl
 ```
 
-## Read a PR comparison
+## Compare two revisions
 
-To run the [PR driver](ci/driver.jl) yourself, replace `BASE_TREE` and
-`HEAD_TREE` with the roots of two Metatheory checkouts and `OUTPUT_DIR` with
-a new or empty directory:
-
-```sh
-julia --startup-file=no benchmark/run.jl BASE_TREE HEAD_TREE OUTPUT_DIR
-```
-
-The driver normally uses the base suite. It **freezes** the workload: it saves
-one set of inputs and rules so both MT revisions solve the same problems in
-separate Julia processes. [Workers](ci/worker.jl) check the frozen workload and
-requests before timing. Rust runs against the same suite. If the head changes
-the suite, a separate **Candidate** section compares MT head with Rust on that
-new suite. Only a legacy base without a harness uses the head suite for both
-revisions.
-
-Read `body.md` for the PR table. Ratios divide the base or competitor median
-by the MT head median. `comparison/frozen.json` includes a legend for the
-encoded names in the requests and answers.
-
-To [verify a downloaded artifact](ci/report.jl), unpack `benchmark-results-*`
-and replace `RESULTS_DIR` with the directory containing `results.json` and the
-section directories with the raw trials:
+On a pull request, [AirspeedVelocity](https://github.com/MilesCranmer/AirspeedVelocity.jl)
+runs the MT suite on the base and head revisions, and [`table.jl`](table.jl) puts
+the Rust engines beside it in one table. Everything runs the suite of the head
+revision. To do the same with two commits of your clone:
 
 ```sh
-julia --project=benchmark -e 'include("benchmark/ci/report.jl"); verify_results(only(ARGS))' RESULTS_DIR
+julia -e 'using Pkg; Pkg.add("AirspeedVelocity"); Pkg.build("AirspeedVelocity")'
+mkdir -p results
+~/.julia/bin/benchpkg --path=. --rev=BASE,HEAD --bench-on=HEAD --output-dir=results
+julia --project=benchmark benchmark/table.jl BASE HEAD results
 ```
 
-This checks the summary against the saved evidence. It does not rerun the
-benchmarks or mean that every row passed.
+Replace `BASE` and `HEAD` with commit hashes. The table is also saved as
+`results/body.md`. Rows that start with `solve/` give every engine the same rules,
+input and round limits. The other rows are native Metatheory regressions.
 
 See the [project architecture](../ARCHITECTURE.md) for the rest of Metatheory.

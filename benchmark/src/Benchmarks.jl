@@ -8,7 +8,7 @@ suite. For a comparison, `include("benchmark/src/Benchmarks.jl")` and call
 
 Including this module defines the cases and measurement functions. Only the
 Rust runner loads RustCall and builds bindings, once it knows which operators
-the selected problems need. Native runs and CI input preparation skip that work.
+the selected problems need. MT-only runs skip that work.
 """
 module Benchmarks
 

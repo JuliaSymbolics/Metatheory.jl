@@ -1,16 +1,14 @@
 # Local comparisons and CI take their theories, answers and limits from this
 # registry. The native suite also uses the cases that need Julia-specific data.
 
-const EXAMPLES = ("basic_maths", "propositional_logic", "calculational_logic", "while_superinterpreter")
-example(name) = joinpath(@__DIR__, "..", "..", "examples", name * "_theory.jl")
-include(example(EXAMPLES[1]))
-include(example(EXAMPLES[2]))
-const PROP_FOLDS = fold
-include(example(EXAMPLES[3]))
-const CALC_FOLDS = fold
-include(example(EXAMPLES[4]))
+const EXAMPLES = ("prove", "basic_maths_theory", "propositional_logic_theory", "calculational_logic_theory",
+                  "while_superinterpreter_theory")
+example(name) = joinpath(@__DIR__, "..", "..", "examples", name * ".jl")
+foreach(name -> include(example(name)), EXAMPLES)
 
 const ORIGINAL = :(((p ⟹ q) && (r ⟹ s) && (p || r)) ⟹ (q || s))
+# `rewrite(ORIGINAL, impl)`, written out so that both revisions prove the same formula.
+const REWRITTEN = :(!((!p || q) && ((!r || s) && (p || r))) || (q || s))
 const DEMORGAN = :(!(p || q) == (!p && !q))
 const FREGE = :((p ⟹ (q ⟹ r)) ⟹ ((p ⟹ q) ⟹ (p ⟹ r)))
 const PROGRAM = :((while x < 10
@@ -23,69 +21,6 @@ function nested_expr(rng, level)
   level == 0 && return letter()
   :(($(letter()))($(letter())) + $(letter()) + $(rand(rng, 1:100)) * $(nested_expr(rng, level - 1)))
 end
-
-"""
-    flatten_input(x, out = Any[])
-
-Append a Julia seed to `out` in postorder and return the flat list. This keeps
-deep inputs shallow in JSON. Each expression records its head and argument
-count after its children, including the callee of a call. Leaves carry distinct
-tags for `Symbol`, `Bool` and `Int`; other atoms are unsupported.
-"""
-function flatten_input(x, out = Any[])
-  if x isa Expr
-    for child in x.args
-      flatten_input(child, out)
-    end
-    push!(out, ("expr", String(x.head), length(x.args)))
-  elseif x isa Symbol
-    push!(out, ("symbol", String(x)))
-  elseif x isa Bool || x isa Int
-    push!(out, (x isa Bool ? "bool" : "int", x))
-  else
-    throw(ArgumentError("unsupported seed atom: $(typeof(x))"))
-  end
-  out
-end
-
-"""
-    restore_input(nodes)
-
-Rebuild one Julia input from `flatten_input` records. Each expression consumes
-its children in their original order. Unknown tags, impossible arities and
-streams that do not yield exactly one root are errors.
-"""
-function restore_input(nodes)
-  stack = Any[]
-  for node in nodes
-    tag, value = node
-    if tag == "expr"
-      n = node[3]::Int
-      0 <= n <= length(stack) || error("invalid seed arity")
-      start = length(stack) - n
-      expr = Expr(Symbol(value), view(stack, start+1:length(stack))...)
-      resize!(stack, start)
-      push!(stack, expr)
-    elseif tag == "symbol"
-      push!(stack, Symbol(value))
-    elseif tag == "bool" || tag == "int"
-      push!(stack, tag == "bool" ? value::Bool : value::Int)
-    else
-      error("unknown seed tag")
-    end
-  end
-  only(stack)
-end
-
-"""
-    freeze_inputs()
-
-Capture the rewritten proof input and a reproducible deep expression as flat
-seeds. CI saves them once so neither revision gets to choose different inputs
-by rewriting the formula or generating the tree again.
-"""
-freeze_inputs() = (prove1 = flatten_input(rewrite(ORIGINAL, impl)),
-                   addexpr = flatten_input(nested_expr(Xoshiro(0), 2000)))
 
 Base.@kwdef struct Case
   id::String
@@ -134,21 +69,20 @@ function problem(id, theory, input; expected, budgets, normalize = identity,
 end
 
 """
-    portable_cases(proof)
+    portable_cases()
 
-List the cases shared by MT, egg and egglog, using `proof` as the input for
-`prop_logic/prove1`. Register new comparisons here. Only `basic_maths/simpl1`
-opts into normalization so that equivalent orderings and groupings of its sum
-are acceptable.
+List the cases shared by MT, egg and egglog. Register new comparisons here.
+Only `basic_maths/simpl1` opts into normalization so that equivalent orderings
+and groupings of its sum are acceptable.
 """
-function portable_cases(proof)
+function portable_cases()
   prop, calc = propositional_logic_theory, calculational_logic_theory
   [
     problem("basic_maths/simpl1", maths_theory, :(a + (b + ((0 * c) + d)));
             expected = :(a + b + d), normalize = postprocess_maths, budgets = [3], passes = 1, timeout = 8),
     problem("basic_maths/simpl2", maths_theory, :(((0 + (1 * foo) * 0) + (a * 0)) + a);
             expected = :a, budgets = [3], passes = 1, timeout = 8),
-    problem("prop_logic/prove1", prop, proof;
+    problem("prop_logic/prove1", prop, REWRITTEN;
             expected = true, budgets = [5, 5], passes = 2, timeout = 6),
     problem("prop_logic/demorgan", prop, DEMORGAN;
             expected = true, budgets = [2], control = true, passes = 1, timeout = 10),
@@ -162,19 +96,18 @@ function portable_cases(proof)
 end
 
 """
-    cases(inputs)
+    cases()
 
-Build the native registry from frozen `inputs`. It includes every portable
-case plus graph construction, deep insertion, plain rewriting and the Julia
-interpreter. The rewritten proof seed doubles as the expected rewrite result.
+Build the native registry. It includes every portable case plus graph
+construction, insertion of a deep expression generated from a fixed seed, plain
+rewriting and the Julia interpreter.
 """
-function cases(inputs)
-  proof = restore_input(inputs.prove1)
+function cases()
   [
-    portable_cases(proof)...,
+    portable_cases()...,
     Case(id = "egraph/constructor", kind = :constructor),
-    Case(id = "egraph/addexpr", kind = :addexpr, input = restore_input(inputs.addexpr)),
-    Case(id = "prop_logic/rewrite", kind = :rewrite, theory = impl, input = ORIGINAL, expected = proof),
+    Case(id = "egraph/addexpr", kind = :addexpr, input = nested_expr(Xoshiro(0), 2000)),
+    Case(id = "prop_logic/rewrite", kind = :rewrite, theory = impl, input = ORIGINAL, expected = REWRITTEN),
     Case(id = "while_superinterpreter/while_10", kind = :interpreter, theory = while_language,
          input = PROGRAM, expected = 10, passes = 1, timeout = 100),
   ]

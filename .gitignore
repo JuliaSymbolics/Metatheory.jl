@@ -27,6 +27,7 @@ docs/src/tutorials/*
 Manifest.toml
 !benchmark/Manifest.toml
 /benchmark/rust/target/
+/results/
 
 # HTML Coverage folder
 coverage/

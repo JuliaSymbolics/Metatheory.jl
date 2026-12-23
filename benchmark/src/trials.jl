@@ -1,5 +1,5 @@
-# Local compare and CI workers share these measurements. Keep a portable trial
-# only if the engine passes the same checks before and after timing.
+# Local `compare` and the PR table share these measurements. Keep a trial only
+# if the engine passes the same checks before and after timing.
 
 """
     trial_for(f, setup = nothing)
@@ -13,20 +13,6 @@ trial_for(f, setup = nothing) =
 
 result(status, diagnostics, trial = nothing) =
   (; status, oracle = status == "ok", diagnostics, trial = status == "ok" ? trial : nothing)
-
-"""
-    measure_native(c)
-
-Check one native call before timing it for CI. Return the check with the
-trial on success, or `"wrong_answer"` with no trial on failure. Native
-saturation includes graph-size accounting in each sample.
-"""
-function measure_native(c)
-  f = native_call(c)
-  check = native_check(c, f())
-  check.ok || return result("wrong_answer", check)
-  result("ok", check, BenchmarkTools.run(trial_for(f)))
-end
 
 """
     checked_trial(job, solve, observe, control; setup = nothing, clocks = nothing, samples = 101)
@@ -166,7 +152,7 @@ and a BenchmarkTools `trial`. A failed check gives a status other than `"ok"`,
 profiles or syntax, and empty or nonpositive budgets raise `ArgumentError`.
 """
 function compare(id::AbstractString; profile = "solve")
-  records = portable_cases(rewrite(ORIGINAL, impl))
+  records = portable_cases()
   i = findfirst(c -> c.id == id, records)
   isnothing(i) && throw(ArgumentError("unknown or native-only benchmark: $id"))
   compare(portable_job(records[i], profile))

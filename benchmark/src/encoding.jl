@@ -2,56 +2,40 @@
 # reads answers back through the problem's dictionary, never as Julia code.
 hex_name(name) = bytes2hex(codeunits(String(name)))
 token(op::Operator) = string(op.iscall ? 'C' : 'H', op.arity, 'x', hex_name(op.name))
-function token(x::Literal)
-  v = x.value
-  v isa Bool && return v ? "Bt" : "Bf"
-  v isa Int && return replace("N$v", '-' => 'm')
-  "S" * hex_name(v)
-end
+token(v::Bool) = v ? "Bt" : "Bf"
+token(v::Int) = replace("N$v", '-' => 'm')
+token(v::Symbol) = "S" * hex_name(v)
 
 """
-    infer_constructors(input, goal, rules)
+    register!(constructors, x)
 
-Collect the constructors needed to represent the input, optional goal and
-both sides of every rule, including operators that appear only in answers.
-Slots are variables, not constructors.
+Add every constructor of the term or pattern `x` to the table that decodes
+answers, keyed by token. Slots are variables, not constructors.
 
 Tokens distinguish calls from expression heads, record the exact arity and
 encode names as hexadecimal UTF-8. This keeps punctuation and Unicode out of
 generated identifiers. Booleans, integers and symbols have separate tags.
 """
-function infer_constructors(input, goal, rules)
-  table = Dict{String,Union{Operator,Literal}}()
-  function visit(x)
-    x isa Slot && return
-    constructor = x isa Application ? x.op : x
-    table[token(constructor)] = constructor
-    x isa Application && foreach(visit, x.args)
-  end
-  visit(input)
-  isnothing(goal) || visit(goal)
-  for rule in rules
-    visit(rule.left)
-    visit(rule.right)
-  end
-  table
+function register!(constructors, x)
+  isslot(x) && return
+  c = constructor(x)
+  constructors[token(c)] = c
+  foreach(arg -> register!(constructors, arg), subterms(x))
 end
 
 """
-    render(x::PortableTerm, log = false)
+    render(x, log = false)
 
-Write a term in egg syntax, or egglog syntax when `log` is true. `Slot(1)`
-prints as `?v1` for egg and `v1` for egglog. Egglog requires parentheses even
-for constructors with no children: `Literal(true)` prints as `(Bt)` rather
-than `Bt`.
+Write a term or pattern in egg syntax, or egglog syntax when `log` is true.
+The first variable of a rule prints as `?v1` for egg and `v1` for egglog.
+Egglog requires parentheses even for constructors with no children: `true`
+prints as `(Bt)` rather than `Bt`.
 """
-function render(x::PortableTerm, log = false)
-  x isa Slot && return string(log ? "v" : "?v", x.index)
-  key = token(x isa Application ? x.op : x)
-  if x isa Literal || isempty(x.args)
-    return log ? "($key)" : key
-  end
-  "($key " * join((render(arg, log) for arg in x.args), ' ') * ")"
+function render(x, log = false)
+  isslot(x) && return string(log ? "v" : "?v", x.idx)
+  key, args = token(constructor(x)), subterms(x)
+  isempty(args) && return log ? "($key)" : key
+  "($key " * join((render(arg, log) for arg in args), ' ') * ")"
 end
 
 """
@@ -72,9 +56,9 @@ function decode(problem, text)
     grouped && (key = next())
     op = get(problem.constructors, key, nothing)
     isnothing(op) && error("unknown answer token $key")
-    if op isa Literal
+    if !(op isa Operator)
       grouped && next() != ")" && error("literal with children: $key")
-      return op.value
+      return op
     end
     grouped || op.arity == 0 || error("missing arguments for $key")
     args = Any[read_term() for _ in 1:op.arity]
@@ -106,7 +90,7 @@ function request(job; budgets = job.c.budgets)
   (; c, profile, problem, backoff) = job
   input = render(problem.input)
   goal = isnothing(problem.goal) ? nothing : render(problem.goal)
-  rules = [(render(r.left), render(r.right)) for r in problem.rules]
+  rules = [(render(left), render(right)) for (left, right) in problem.rules]
   decl = IOBuffer()
   print(decl, "(datatype T")
   for (key, op) in sort!(collect(problem.constructors); by = first)
@@ -114,8 +98,8 @@ function request(job; budgets = job.c.budgets)
   end
   println(decl, ")")
   println(decl, "(function BenchRoot () T :no-merge)")
-  for (i, rule) in enumerate(problem.rules)
-    println(decl, "(rewrite ", render(rule.left, true), ' ', render(rule.right, true), " :name \"r$i\")")
+  for (i, (left, right)) in enumerate(problem.rules)
+    println(decl, "(rewrite ", render(left, true), ' ', render(right, true), " :name \"r$i\")")
   end
   seed = "(set (BenchRoot) $(render(problem.input, true)))\n"
   isnothing(goal) || (seed *= render(problem.goal, true) * "\n")
@@ -124,15 +108,13 @@ function request(job; budgets = job.c.budgets)
 end
 
 """
-    portable_job(c, profile = "solve"; projection = lower(c),
-                 backoff = backoff_settings(c.kind == :proof))
+    portable_job(c, profile = "solve")
 
-Pair a case and its translated rules with the JSON request used for timing
-and freezing. The profile must be registered for `c`. CI can reuse the same
-`projection` for both the solve and the two-round control.
+Pair a case and its translated rules with the JSON request sent to Rust. The
+profile must be registered for `c`.
 """
-function portable_job(c, profile = "solve"; projection = lower(c), backoff = backoff_settings(c.kind == :proof))
+function portable_job(c, profile = "solve")
   profile in c.profiles || throw(ArgumentError("$(c.id): unsupported profile $profile"))
-  job = (; c, profile, projection..., backoff)
+  job = (; c, profile, lower(c)..., backoff = backoff_settings(c.kind == :proof))
   (; job..., payload = JSON.json(request(job)))
 end

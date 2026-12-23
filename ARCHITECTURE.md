@@ -2,7 +2,7 @@
 
 Start with the [local Julia examples and architecture](benchmark/README.md).
 The benchmark library infers the portable language from Julia theories and inputs.
-`benchmark/ci/` runs the same checked trials across isolated revisions and publishes evidence.
+On a pull request, AirspeedVelocity times Metatheory at both revisions and `benchmark/table.jl` adds the Rust engines.
 
 # Code Structure in `src/`
 
