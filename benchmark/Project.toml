@@ -15,4 +15,4 @@ Metatheory = {path = ".."}
 BenchmarkTools = "=1.8.0"
 JSON = "=1.13.4"
 RustCall = "=0.10.10"
-julia = "=1.13.5"
+julia = "1.13"

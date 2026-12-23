@@ -44,7 +44,8 @@ Base `$(first(BASE_REV, 8))` · Head `$(first(HEAD_REV, 8))`
 
 Median times. (×) is the engine's time divided by MT head's: above 1×, MT is faster.
 Above 1, base/head means head is faster; ± is the interquartile spread.
-In `solve/` rows, every engine gets the same rules, input and round limits.
+In `solve/` rows, every engine gets the same theory, input and round limits.
+MT evaluates Boolean folds in Julia; egg and egglog get one ground rule for each combination of inputs.
 
 | $(join(header, " | ")) |
 |:---|$("---:|" ^ (length(header) - 1))

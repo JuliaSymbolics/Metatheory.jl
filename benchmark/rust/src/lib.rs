@@ -1,8 +1,4 @@
-//! RustCall entry points for Julia's cross-engine benchmarks.
-//!
-//! Julia sends one encoded problem per handle. The timed call returns a scalar;
-//! separate diagnostic calls return the pass traces Julia checks before and
-//! after timing. Julia runs Metatheory directly, outside this crate.
+//! RustCall entry points for the egg and egglog benchmarks.
 
 mod egg;
 mod egglog;
@@ -28,9 +24,7 @@ enum Engine {
     Egglog,
 }
 
-/// One job from Julia, with shared search limits and two spellings of its terms.
-/// Both egg variants read `input`, `goal` and `rules`. egglog installs the
-/// `declarations` and inserts `seed`.
+/// One job from Julia. egg reads `input`, `goal` and `rules`. egglog reads `declarations` and `seed`.
 #[derive(Deserialize)]
 struct Request {
     engine: Engine,
@@ -61,10 +55,7 @@ impl Work {
     }
 }
 
-/// A parsed problem owned by Julia for the lifetime of a trial.
-///
-/// The recipe survives across solves. Graphs and scheduler state do not.
-/// Julia finalizes the handle after the last observation.
+/// A parsed job. Every solve starts from fresh graphs and schedulers.
 #[julia]
 pub struct Prepared {
     inner: Work,
@@ -85,7 +76,7 @@ impl Prepared {
         Ok(Self { inner })
     }
 
-    /// Prepare fresh egglog graphs for the next solve. Egg has nothing to prepare.
+    /// Prepare fresh egglog graphs for the next solve. egg has nothing to prepare.
     #[julia]
     pub fn stage(&mut self) -> Result<(), String> {
         match &mut self.inner {
@@ -94,14 +85,13 @@ impl Prepared {
         }
     }
 
-    /// Run one timed solve without collecting a trace. Return twice the tree
-    /// cost plus one if proved. egglog consumes the staged graphs.
+    /// Return twice the cost of the answer, plus one if the goal was proved.
     #[julia]
     pub fn solve_case(&mut self) -> Result<u64, String> {
         self.inner.solve(None)
     }
 
-    /// Stage and run an untimed solve. Return its scalar and a trace of each pass as JSON.
+    /// Stage and solve once. Return the result of `solve_case` and a trace of each pass as JSON.
     #[julia]
     pub fn diagnostics(&mut self) -> Result<String, String> {
         self.stage()?;

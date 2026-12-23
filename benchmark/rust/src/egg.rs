@@ -1,9 +1,3 @@
-//! Run the same egg search with two ways of storing expressions.
-//!
-//! `Prepared` builds a recipe from Julia's request. Both representations parse
-//! through the fixed-arity grammar Julia writes into the temporary crate. The
-//! solver returns a cost and proof bit, with optional evidence for Julia.
-
 use crate::{Backoff, Request};
 use ::egg::{
     AstSize, BackoffScheduler, Extractor, Id, Language, Pattern, PatternAst, RecExpr, Rewrite,
@@ -56,8 +50,6 @@ impl From<Custom> for SymbolLang {
     }
 }
 
-/// Parsed seed, optional goal, ordered rewrites and limits reused across solves.
-/// `L` chooses the stored node representation, not a different set of rules.
 pub(super) struct Recipe<L: Language> {
     id: String,
     input_text: String,
@@ -70,9 +62,7 @@ pub(super) struct Recipe<L: Language> {
 }
 
 impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L> {
-    /// Parse terms and patterns as `Custom` before converting them to `L`.
-    /// This gives `SymbolLang` the same arity checks and preserves pattern
-    /// variables.
+    /// Parse as `Custom` before converting to `L`, so that `SymbolLang` gets the same arity checks.
     pub(super) fn new(req: &Request) -> Result<Self, String> {
         let expr = |text: &str| {
             text.parse::<RecExpr<Custom>>()
@@ -132,13 +122,7 @@ fn reached<L: Language>(runner: &Runner<L, ()>) -> bool {
 }
 
 impl<L: Language + fmt::Display + 'static> Recipe<L> {
-    /// Start a fresh runner and backoff scheduler for each pass, with the
-    /// request's node limit and that pass's round cap. Extract by tree size;
-    /// only an unproved goal can restart from the extracted expression.
-    ///
-    /// Diagnostics record resource stops and distinguish partial iterations
-    /// from completed rounds. A timed solve returns an error on a resource
-    /// stop rather than scoring an incomplete search.
+    /// Restart an unproved goal from the smallest term of the pass before.
     pub(super) fn solve(&self, mut trace: Option<&mut Vec<Value>>) -> Result<u64, String> {
         let mut previous = None;
         for (pass, &cap) in self.budgets.iter().enumerate() {

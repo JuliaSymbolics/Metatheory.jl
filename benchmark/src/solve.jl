@@ -1,6 +1,3 @@
-# Trials time a small scalar result. These checks use separate, untimed
-# observations to decide whether MT or a Rust engine earned a trial.
-
 # Rewrite `ex` with theory `t`, using a fresh e-graph for each entry of `timeouts`. A pass starts from the
 # smallest term of the pass before. Stop once `goal` is proved equal to the input. Without a goal, run one pass.
 function solve(on_pass, t, ex, timeouts, params; goal = nothing)
@@ -22,44 +19,19 @@ function solve(on_pass, t, ex, timeouts, params; goal = nothing)
   ex
 end
 
-"""
-    tree_cost(x)
-
-Count the nodes of an answer to check the cost an engine reports for it. A
-call's callee names the node and is not another child: `firstof(a, b, c)`
-costs four and `a` costs one.
-"""
+# The callee of a call names its node and is not counted: `firstof(a, b, c)` costs four.
 tree_cost(x) = 1 + sum(tree_cost, subterms(x); init = 0)
 
-"""
-    is_correct(c, answer, cost, proved)
-
-Require the reported cost to match the extracted tree, the proof flag to
-match the task and the typed answer to match the case. The registered sum
-allows regrouping and reordering, but its cost before normalization must
-still match the binary tree MT inserts.
-"""
-function is_correct(c, answer, cost, proved)
+function is_correct(case, answer, cost, proved)
   cost == tree_cost(answer) || return false
-  proved === (c.kind == :proof) || return false
-  if c.normalize !== identity
-    cost == tree_cost(Metatheory.EGraphs.preprocess(c.expected)) || return false
+  proved === (case.kind == :proof) || return false
+  if case.normalize !== identity
+    cost == tree_cost(Metatheory.EGraphs.preprocess(case.expected)) || return false
   end
-  accepts(c, answer)
+  accepts(case, answer)
 end
 
-"""
-    mt_solve(job, passes = nothing)
-
-Run MT on the directed Julia rules. Each pass gets a fresh graph. If the goal
-remains unproved, seed the next pass with the smallest extracted expression.
-A round is a search, application and rebuild iteration. MT can detect a proof
-during application.
-
-Return `2 * cost + proved` as a cheap scalar for timing. With a `passes`
-collection, also record the seed, answer, cost, rounds and stop for each pass.
-A resource stop is recorded there but throws on the timed path.
-"""
+# Return `2cost + proved`, a cheap value to compare with the trace. Given `passes`, record a trace of each pass.
 function mt_solve(job, passes = nothing)
   scalar = UInt64(0)
   params = backoff_params(job.backoff, NODE_LIMIT)
@@ -83,25 +55,12 @@ function mt_solve(job, passes = nothing)
   scalar
 end
 
-"""
-    mt_diagnostics(job)
-
-Collect MT's pass traces and scalar outside the clock.
-"""
 function mt_diagnostics(job)
   passes = []
   scalar = mt_solve(job, passes)
   (; passes, scalar)
 end
 
-"""
-    check_solve(job, trace)
-
-Return `"ok"` only for a valid solve trace. Check the original seed, each
-restart against the preceding answer, pass and round limits, tree costs,
-the final proof and answer, and the scalar returned to the timer. Resource
-limits, inconsistent traces, missing proofs and wrong answers are unscored.
-"""
 function check_solve(job, trace)
   case = job.case
   any(pass -> pass.resource_limit, trace.passes) && return "resource_limit"

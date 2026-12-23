@@ -1,12 +1,4 @@
-# Keep a trial only if the engine passes the same checks before and after timing.
-
-"""
-    trial_for(f, setup = nothing)
-
-Build a BenchmarkTools benchmark with one evaluation of `f()` per sample,
-up to 101 samples or one second by default. Run optional per-sample `setup()`
-outside the clock.
-"""
+# `evals = 1`, because a staged egglog graph is used only once.
 trial_for(f, setup = nothing) =
   @benchmarkable $f() setup=(isnothing($setup) || $setup()) evals=1 samples=101 seconds=1.0
 
@@ -17,15 +9,6 @@ struct Result
 end
 passed(result::Result) = result.status == "ok"
 
-"""
-    checked_trial(job, solve, observe; setup = nothing, samples = 101)
-
-Check the trace of an untimed solve against the case. Warm up `solve` and
-require its scalar to match that trace before timing. Run `setup` outside each
-sample, then check a new trace after the trial.
-
-A failed check returns diagnostics without a trial. A warmup mismatch throws.
-"""
 function checked_trial(job, solve, observe; setup = nothing, samples = 101)
   before = observe()
   status = check_solve(job, before)

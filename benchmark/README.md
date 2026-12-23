@@ -5,11 +5,11 @@ and how long does each take?
 
 ## Run one case
 
-From the repository root, with Julia 1.13.5 and Rust 1.100.0:
+From the repository root, with Julia 1.13 and Rust 1.100.0:
 
 ```sh
 julia --project=benchmark -e 'using Pkg; Pkg.instantiate(); Pkg.build("RustCall")'
-julia --project=benchmark benchmark/benchmarks.jl prop_logic/demorgan
+julia --project=benchmark benchmark/compare.jl prop_logic/demorgan
 ```
 
 The first run can take a while to compile Julia and Rust code. The command
@@ -67,7 +67,7 @@ search or the number of rounds:
 - **egglog** reads text declaring the operators, rules and input. It starts
   with an empty graph whose rule queries are already prepared.
 
-The [Julia bridge](src/rust.jl) generates only the egg grammar as Rust source
+The [Julia bridge](src/RustEngines.jl) generates only the egg grammar as Rust source
 in a temporary copy of the benchmark crate. RustCall supplies the Julia
 bindings. The [handwritten Rust](rust/src/) runs the search, handles restarts
 and extracts answers. Adding an ordinary operator needs no Rust edits.
@@ -79,21 +79,20 @@ registered case by name or pass a theory and a quoted input directly:
 
 ```julia
 using Metatheory
-include("benchmark/src/Benchmarks.jl")
-using .Benchmarks: compare
+include("benchmark/compare.jl")
 
 compare("prop_logic/demorgan")
 rules = @theory x y z begin
   firstof(x, y, z) --> x
 end
-rows = compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [2])
-rows["egg-custom"].status
-rows["egg-custom"].diagnostics
-rows["egg-custom"].trial
+comparison = compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [2])
+comparison["egg-custom"].status
+comparison["egg-custom"].diagnostics
+comparison["egg-custom"].trial
 ```
 
-Look for `"ok"`. If a check fails, `trial` is `nothing`; inspect `diagnostics`
-for the evidence. Type `?Benchmarks.compare` at the Julia REPL for both forms.
+Look for `"ok"`. If a check fails, `trial` is `nothing` and `diagnostics` shows
+what the engine did in each pass. Type `?compare` at the Julia REPL for both forms.
 
 To keep the case, define `rules` in [the registry](src/cases.jl) and add this
 entry to the list in `portable_cases`:
@@ -107,14 +106,13 @@ problem("demo/first", rules, :(firstof(a, b, c)); expected = :a, budgets = [2],
 
 ### Run MT only
 
-In a fresh `julia --project=benchmark` session, **include** the script instead
-of running it as a command. This returns the native MT regression suite, also
-named `SUITE`, without loading Rust bindings:
+`benchmark/benchmarks.jl` defines `SUITE`, the native MT regression suite. It
+does not load Rust. In a `julia --project=benchmark` session:
 
 ```julia
 using BenchmarkTools
-suite = include("benchmark/benchmarks.jl")
-run(suite["egraph"]["constructor"])
+include("benchmark/benchmarks.jl")
+run(SUITE["egraph"]["constructor"])
 ```
 
 ## Read the result
@@ -132,25 +130,30 @@ goal is still unproved, a fresh graph and up to six more rounds. The restart
 uses the smallest term found in the first pass. Backoff temporarily skips a
 rule with too many matches and retries it with a larger limit.
 
-For a two-round control, run `compare("prop_logic/demorgan"; profile="fixed-2")`.
-One round must leave the goal unproved and two must prove it. This control
-disables early stopping on proof.
-
 **What does one sample time?** [Each trial](src/trials.jl) measures warm calls,
 one solve per sample. That includes the call from Julia into Rust where applicable,
 input insertion, search, extraction and any restarts. Compilation, preparation
-of the empty egglog graph and correctness checks stay outside the clock. A cold
-egglog run checks the prepared result; it is not a fifth timed row.
+of the empty egglog graph and correctness checks stay outside the clock.
 
 A failed check before or after timing leaves that run without a trial or ratio.
 Local `compare` rejects unsupported inputs, such as a rule with a Julia predicate.
 CI fails if an engine fails its checks. Speed alone never fails CI.
 
+## What is not equal
+
+The engines share a theory, an input and round limits. Some things still differ:
+
+- **Rules.** MT evaluates Boolean folds in Julia. egg and egglog get one ground rule for each combination of inputs.
+- **Goal checks.** MT checks the goal every 20 matches while it applies rules. egg and egglog check between rounds.
+- **Backoff.** MT and egg count every match of a rule. egglog counts only new matches and those a ban held back.
+- **Limits.** MT and egg stop at 20,000 e-nodes per pass. MT also stops at 15,000 e-classes. egglog has neither limit.
+- **Timing.** egglog prepares its queries outside the clock. MT binds the theory to each new e-graph inside it.
+
 ## Run the checks
 
 The tests check Metatheory's answer to every registered case, the encoding,
-unsupported rules and wrong answers. They do not build Rust; each comparison
-checks the engines it runs.
+unsupported rules and wrong answers. They also build the Rust crate once, to
+force bans and restarts in every engine.
 
 ```sh
 julia --startup-file=no --project=benchmark benchmark/test/runtests.jl
@@ -171,7 +174,8 @@ julia --project=benchmark benchmark/table.jl BASE HEAD results
 ```
 
 Replace `BASE` and `HEAD` with commit hashes. The table is also saved as
-`results/body.md`. Rows that start with `solve/` give every engine the same rules,
-input and round limits. The other rows are native Metatheory regressions.
+`results/body.md`. In rows that start with `solve/`, every engine gets the same
+theory, input and round limits. See [What is not equal](#what-is-not-equal).
+The other rows are native Metatheory regressions.
 
 See the [project architecture](../ARCHITECTURE.md) for the rest of Metatheory.

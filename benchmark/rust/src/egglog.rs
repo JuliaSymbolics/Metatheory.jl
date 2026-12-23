@@ -1,8 +1,3 @@
-//! Run Julia's egglog declarations and seed without using the egg grammar.
-//!
-//! `Prepared` stages fresh passes before timing. Each solve inserts its input,
-//! steps the rules and extracts an answer.
-
 use ::egglog::{
     api::RawValues,
     ast::Parser,
@@ -65,13 +60,11 @@ impl Scheduler for LogBackoff {
     }
 }
 
-/// A single-use graph with its own scheduler.
 struct Pass {
     graph: EGraph,
     scheduler: SchedulerId,
 }
 
-/// Reusable declarations and input, and the passes staged for the next solve.
 pub(super) struct LogCase {
     empty: EGraph,
     seed: (TermDag, TermId),
@@ -83,7 +76,6 @@ pub(super) struct LogCase {
 }
 
 impl LogCase {
-    /// Install the declarations and parse the input once, before timing.
     pub(super) fn new(req: &Request) -> Result<Self, String> {
         let mut empty = EGraph::new(1);
         empty.set_strict_mode(true);
@@ -129,7 +121,6 @@ impl LogCase {
         Ok(Pass { graph, scheduler })
     }
 
-    /// Prepare one fresh pass per budget for the next solve.
     pub(super) fn stage(&mut self) -> Result<(), String> {
         let passes = self.budgets.iter().map(|_| self.prepare_pass());
         self.staged = Some(passes.collect::<Result<_, _>>()?);
@@ -155,10 +146,7 @@ impl LogCase {
         })
     }
 
-    /// Insert only constructors reachable from the chosen root, not every
-    /// node in an extracted DAG. Build children before parents, preserving
-    /// sharing and argument order on restart. Set `BenchRoot` and, for proofs,
-    /// insert the goal separately.
+    /// Insert the terms below `best`, children first, then set `BenchRoot` and add the goal.
     fn insert(&self, graph: &mut EGraph, dag: &TermDag, best: TermId) -> Result<(), Error> {
         graph.update(|mut state| {
             let mut values = vec![None; dag.size()];
@@ -210,10 +198,7 @@ impl LogCase {
         })
     }
 
-    /// Consume one staged set of passes. Step up to each round cap, stopping
-    /// at a fixpoint or on proof. Egglog has no native counterpart to egg's
-    /// node cap. Extract the smallest term and use it for the next pass only
-    /// if the proof still needs a restart.
+    /// Restart an unproved goal from the smallest term of the pass before.
     pub(super) fn solve(&mut self, mut trace: Option<&mut Vec<Json>>) -> Result<u64, String> {
         let staged = self.staged.take().ok_or("egglog solve was not staged")?;
         let mut previous = None;

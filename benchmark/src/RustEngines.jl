@@ -6,14 +6,6 @@ using ..Benchmarks: Comparison, Job, Operator, checked_trial, measure_mt, portab
 const RUST_ENGINES = ("egg-sym", "egg-custom", "egglog")
 const CRATE = normpath(joinpath(@__DIR__, "..", "rust"))
 
-"""
-    egg_language(jobs)
-
-Emit one fixed-arity egg enum for the sorted union of operator signatures
-across jobs. Both egg representations parse through it. Booleans
-have dedicated variants; generic leaves let symbols and integers change
-without changing the grammar.
-"""
 function egg_language(jobs)
   signatures = Dict{String,Int}()
   for job in jobs
@@ -31,17 +23,6 @@ function egg_language(jobs)
   String(take!(io))
 end
 
-"""
-    with_rust(f, language)
-
-Build the benchmark crate in a temporary directory with `language` as its
-generated grammar. Load release bindings through RustCall and reject changes
-to the copied `Cargo.lock`.
-
-Call `f` with the bindings in the latest Julia world so the newly generated
-`Prepared` type is visible before timing. Return its result and remove the
-temporary crate.
-"""
 function with_rust(f, language)
   mktempdir() do dir
     for path in ("Cargo.toml", "Cargo.lock", "src")
@@ -52,16 +33,11 @@ function with_rust(f, language)
     original = read(lock)
     rc = RustCall.load_crate_bindings(dir; build_release = true)
     read(lock) == original || error("RustCall changed Cargo.lock")
+    # The bindings are newer than the caller.
     Base.invokelatest(f, rc)
   end
 end
 
-"""
-    with_prepared(f, rc, request)
-
-Parse one JSON request into a Rust handle and return `f(handle)`. Finalize
-the handle even if `f` throws. The handle is valid only during the callback.
-"""
 function with_prepared(f, rc, request)
   prepared = RustCall.unwrap(rc.Prepared(request))
   try
@@ -71,19 +47,8 @@ function with_prepared(f, rc, request)
   end
 end
 
-"""
-    diagnostics(rc, prepared)
-
-Run an untimed Rust solve and decode its scalar and pass traces from JSON.
-"""
 diagnostics(rc, prepared) = JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))
 
-"""
-    measure_rust(rc, job, engine; samples = 101)
-
-Time one Julia-to-Rust call per sample, including insertion, search, extraction
-and restarts. egglog gets fresh graphs in sample setup.
-"""
 function measure_rust(rc, job, engine; samples = 101)
   with_prepared(rc, request(job, engine)) do prepared
     solve_case = rc.solve_case

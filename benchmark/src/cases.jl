@@ -1,6 +1,3 @@
-# Local comparisons and CI take their theories, answers and limits from this
-# registry. The native suite also uses the cases that need Julia-specific data.
-
 const EXAMPLES = ("basic_maths_theory", "propositional_logic_theory", "calculational_logic_theory",
                   "while_superinterpreter_theory")
 example(name) = joinpath(@__DIR__, "..", "..", "examples", name * ".jl")
@@ -22,6 +19,16 @@ function nested_expr(rng, level)
   :(($(letter()))($(letter())) + $(letter()) + $(rand(rng, 1:100)) * $(nested_expr(rng, level - 1)))
 end
 
+"""
+    Case(; id, kind, theory = RewriteRule[], input = nothing, expected = nothing,
+         normalize = identity, passes = 0, timeout = 0, budgets = Int[])
+
+Describe one benchmark and its answer. `kind` selects what the native suite runs: up to `passes` saturations
+of at most `timeout` iterations each. `normalize` applies to an answer before it is compared with `expected`.
+
+`budgets` holds the round limit of each pass in a comparison with the other engines. A case without budgets
+runs only in the native suite. Use [`problem`](@ref) to make a case for every engine.
+"""
 Base.@kwdef struct Case
   id::String
   kind::Symbol
@@ -33,28 +40,13 @@ Base.@kwdef struct Case
   timeout::Int = 0
   budgets::Vector{Int} = Int[]
 end
-@doc """
-    Case(; id, kind, theory = RewriteRule[], input = nothing, expected = nothing,
-         normalize = identity, passes = 0, timeout = 0, budgets = Int[])
-
-Describe one benchmark and how to recognize its answer. `kind` selects the
-native operation. Native proofs use `passes` attempts; `timeout` limits MT
-iterations per saturation, not seconds. Empty `budgets` means native only.
-
-For cross-engine cases use `problem` to supply a positive round cap per pass.
-By default the answer must match `expected` without normalization.
-""" Case
 
 """
-    problem(id, theory, input; expected, budgets, normalize = identity,
-            passes = 0, timeout = 0)
+    problem(id, theory, input; expected, budgets, normalize = identity, passes = 0, timeout = 0)
 
-Make a portable `Case`. Only `expected === true` asks for a proof. Otherwise
-compare the extracted term to `expected`, applying `normalize` to the answer
-only when the case opts in.
-
-`budgets` must be a nonempty vector of positive `Int` round limits, one per
-pass. `passes` and `timeout` configure the separate native regression.
+Make a [`Case`](@ref) that every engine can run. `expected = true` asks for a proof that `input` equals `true`.
+Any other `expected` is compared with the smallest term found. `budgets` holds the round limit of each pass: at
+least one positive `Int`. `passes` and `timeout` are only for the native suite.
 """
 function problem(id, theory, input; expected, budgets, normalize = identity, passes = 0, timeout = 0)
   !isempty(budgets) && all(n -> n isa Int && n > 0, budgets) ||
@@ -63,16 +55,10 @@ function problem(id, theory, input; expected, budgets, normalize = identity, pas
   Case(; id, kind, theory, input, expected, normalize, passes, timeout, budgets)
 end
 
-"""
-    portable_cases()
-
-List the cases shared by MT, egg and egglog. Register new comparisons here.
-Only `basic_maths/simpl1` opts into normalization so that equivalent orderings
-and groupings of its sum are acceptable.
-"""
 function portable_cases()
   prop, calc = propositional_logic_theory, calculational_logic_theory
   [
+    # Any order and grouping of this sum is correct.
     problem("basic_maths/simpl1", maths_theory, :(a + (b + ((0 * c) + d)));
             expected = :(a + b + d), normalize = postprocess_maths, budgets = [3], passes = 1, timeout = 8),
     problem("basic_maths/simpl2", maths_theory, :(((0 + (1 * foo) * 0) + (a * 0)) + a);
@@ -90,13 +76,6 @@ function portable_cases()
   ]
 end
 
-"""
-    cases()
-
-Build the native registry. It includes every portable case plus graph
-construction, insertion of a deep expression generated from a fixed seed, plain
-rewriting and the Julia interpreter.
-"""
 function cases()
   [
     portable_cases()...,
@@ -108,27 +87,14 @@ function cases()
   ]
 end
 
-"""
-    same_term(x, y)
-
-Compare expression heads and ordered children recursively, including leaf types.
-Julia's `isequal(true, 1)` is true even inside an `Expr`, but the engines must
-distinguish `true`, `1` and `Symbol("true")`.
-"""
+# `isequal(true, 1)` is true, even inside an `Expr`, so compare the types of the leaves too.
 same_term(x, y) = typeof(x) === typeof(y) && isequal(x, y)
 same_term(x::Expr, y::Expr) = x.head === y.head && length(x.args) == length(y.args) &&
   all(i -> same_term(x.args[i], y.args[i]), eachindex(x.args))
 
 accepts(c, answer) = same_term(c.normalize(answer), c.expected)
 
-"""
-    backoff_settings(proof)
-
-Start each rule at 6,000 matches for proofs or 1,000 for simplification.
-Exceeding the limit defers the rule for an initial five rounds. Repeated
-deferrals double the match limit and ban length.
-"""
 backoff_settings(proof) = (; match_limit = proof ? 6_000 : 1_000, ban_length = 5)
 
-# Even with backoff, egg passes 15,000 nodes before the Frege restart. egglog has no node limit.
+# Even with backoff, egg passes 15,000 nodes before the Frege restart.
 const NODE_LIMIT = 20_000

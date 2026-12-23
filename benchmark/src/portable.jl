@@ -1,13 +1,3 @@
-# Local comparisons and CI lower a Julia case once. MT runs the directed rules;
-# the encoder writes the same `Pat` and `Expr` trees for egg and egglog.
-
-"""
-    Operator(name::Symbol, arity::Int, iscall::Bool)
-
-Identify a constructor by name, argument count and syntax. `f(x)` uses
-`Operator(:f, 1, true)`; `Expr(:f, :x)` uses `Operator(:f, 1, false)` because
-`f` is the expression head rather than the callee.
-"""
 struct Operator
   name::Symbol
   arity::Int
@@ -27,14 +17,6 @@ isslot(p::Pat) = p.type === PAT_VARIABLE && p.predicate === Metatheory.alwaystru
 
 subterms(x) = isexpr(x) ? (iscall(x) ? arguments(x) : children(x)) : ()
 
-"""
-    constructor(x)
-
-Return the `Operator` of an expression or pattern, or the value of a leaf. Only
-fixed symbolic operators and `Bool`, `Int` or `Symbol` leaves are portable.
-Variables have no constructor: test them with `isslot` first. Predicates and
-variable-length segments are errors.
-"""
 constructor(x) = atom(x)
 constructor(x::Expr) = operator(iscall(x) ? operation(x) : head(x), subterms(x), iscall(x))
 function constructor(p::Pat)
@@ -43,26 +25,13 @@ function constructor(p::Pat)
   operator(p.name, p.children, p.iscall)
 end
 
-"""
-    seeded(x)
-
-Return `x` as MT inserts it. For example, `box(a + b + c)` becomes
-`box((a + b) + c)`; `*` works the same way. Every class of a fresh graph has
-one node, so extraction gives back the inserted tree.
-"""
+# MT nests `a + b + c` as `(a + b) + c` when it inserts a term.
 seeded(x) = extract!(EGraph(x), astsize)
 
 isbool(p::Pat) = p.type === PAT_VARIABLE && p.predicate isa Metatheory.Patterns.TypePredicate && p.predicate.x === Bool
 
-"""
-    rewrites(r)
-
-List the `(left, right)` pairs that egg and egglog need for one directed or
-dynamic rule. They cannot call Julia, so a dynamic rule whose arguments are all
-`::Bool` variables becomes one ground pair for each combination of inputs.
-Reject other callbacks and anti-rules rather than changing their meaning.
-"""
 rewrites(r::DirectedRule) = ((r.left, r.right),)
+# Rust cannot call Julia, so a Boolean fold becomes one ground rule for each combination of inputs.
 function rewrites(r::DynamicRule)
   all(isbool, r.left.children) || throw(ArgumentError("unsupported dynamic rule"))
   inputs = Iterators.product(map(_ -> (false, true), r.patvars)...)
