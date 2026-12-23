@@ -76,7 +76,7 @@ function native_suite(records)
     haskey(suite, group) || (suite[group] = BenchmarkGroup())
     suite[group][key] = trial_for(native_call(case))
     isempty(case.budgets) && continue
-    job = portable_job(case)
+    job = Job(case)
     solves[case.id] = trial_for(() -> mt_solve(job))
   end
   suite

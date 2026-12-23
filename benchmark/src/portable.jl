@@ -66,28 +66,27 @@ rewrites(r::DirectedRule) = ((r.left, r.right),)
 function rewrites(r::DynamicRule)
   all(isbool, r.left.children) || throw(ArgumentError("unsupported dynamic rule"))
   inputs = Iterators.product(map(_ -> (false, true), r.patvars)...)
-  [(Metatheory.Rules.instantiate(r.lhs_original, r.left, xs), atom(r.right_fun(nothing, nothing, xs...))) for xs in inputs]
+  map(vec(collect(inputs))) do xs
+    left = Metatheory.Rules.instantiate(r.lhs_original, r.left, xs)
+    (left, atom(r.right_fun(nothing, nothing, xs...)))
+  end
 end
 rewrites(r) = throw(ArgumentError("unsupported $(typeof(r))"))
 
-"""
-    lower(c)
+struct Job
+  case::Case
+  input::Any                      # as MT inserts it
+  mt_rules::Vector{RewriteRule}
+  rules::Vector{Tuple{Any,Any}}   # what egg and egglog run
+  constructors::Dict{String,Union{Operator,Bool,Int,Symbol}}
+  backoff::@NamedTuple{match_limit::Int, ban_length::Int}
+end
 
-Return `(; problem, mt_rules)` for a single Julia case. An equality becomes a
-forward rule, then its inverse with slots numbered from the new left side. MT
-runs these rules, including dynamic ones. The problem holds what egg and egglog
-need: the ground `input`, the `goal` (`true` for a proof, `nothing` for a
-simplification, whose expected answer stays with the checker), the ordered
-`(left, right)` pairs in `rules` and the `constructors` that decode answers.
-
-Reject a bare slot on the left, even in the reverse direction of an equality.
-Translation errors identify the case and the offending rule number or input.
-"""
-function lower(c)
+function Job(case::Case; backoff = backoff_settings(case.kind == :proof))
   mt_rules = RewriteRule[]
   rules = Tuple{Any,Any}[]
   constructors = Dict{String,Union{Operator,Bool,Int,Symbol}}()
-  for (i, r) in enumerate(c.theory)
+  for (i, r) in enumerate(case.theory)
     try
       for rule in (r isa EqualityRule ? (direct_left_to_right(r), direct_right_to_left(r)) : (r,))
         push!(mt_rules, rule)
@@ -99,18 +98,17 @@ function lower(c)
         end
       end
     catch e
-      e isa InterruptException && rethrow()
-      throw(ArgumentError("$(c.id) rule $i: $(sprint(showerror, e))"))
+      e isa ArgumentError || rethrow()
+      throw(ArgumentError("$(case.id) rule $i: $(e.msg)"))
     end
   end
-  input = seeded(c.input)
+  input = seeded(case.input)
   try
     register!(constructors, input)
   catch e
     e isa ArgumentError || rethrow()
-    throw(ArgumentError("$(c.id) input: $(e.msg)"))
+    throw(ArgumentError("$(case.id) input: $(e.msg)"))
   end
-  goal = c.kind == :proof ? true : nothing
-  isnothing(goal) || register!(constructors, goal)
-  (; problem = (; input, goal, rules, constructors), mt_rules)
+  case.kind == :proof && register!(constructors, true)
+  Job(case, input, mt_rules, rules, constructors, backoff)
 end

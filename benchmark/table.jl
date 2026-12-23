@@ -5,8 +5,7 @@
 # its checks.
 
 include("src/Benchmarks.jl")
-using .Benchmarks:
-  RUST_ENGINES, cases, egg_language, measure_rust, native_suite, portable_cases, portable_job, with_rust
+using .Benchmarks: Job, RUST_ENGINES, cases, egg_language, measure_rust, native_suite, portable_cases, with_rust
 using BenchmarkTools: leaves, prettytime
 using JSON, Printf, Statistics
 
@@ -23,9 +22,9 @@ function engine_cell(row, mt)
   @sprintf("%s (%.2f×)", prettytime(t), t / mt)
 end
 
-const JOBS = portable_job.(portable_cases())
+const JOBS = Job.(portable_cases())
 const ENGINES = with_rust(egg_language(JOBS)) do rc
-  Dict(job.c.id => [measure_rust(rc, job, engine) for engine in RUST_ENGINES] for job in JOBS)
+  Dict(job.case.id => [measure_rust(rc, job, engine) for engine in RUST_ENGINES] for job in JOBS)
 end
 
 function table_row(path)

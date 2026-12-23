@@ -23,30 +23,20 @@ function register!(constructors, x)
   foreach(arg -> register!(constructors, arg), subterms(x))
 end
 
-"""
-    render(x, log = false)
-
-Write a term or pattern in egg syntax, or egglog syntax when `log` is true.
-The first variable of a rule prints as `?v1` for egg and `v1` for egglog.
-Egglog requires parentheses even for constructors with no children: `true`
-prints as `(Bt)` rather than `Bt`.
-"""
-function render(x, log = false)
-  isslot(x) && return string(log ? "v" : "?v", x.idx)
-  key, args = token(constructor(x)), subterms(x)
-  isempty(args) && return log ? "($key)" : key
-  "($key " * join((render(arg, log) for arg in args), ' ') * ")"
-end
+list(syntax, x) = "(" * join([token(constructor(x)); [syntax(arg) for arg in subterms(x)]], ' ') * ")"
+egg_syntax(x) = isslot(x) ? "?v$(x.idx)" : isempty(subterms(x)) ? token(constructor(x)) : list(egg_syntax, x)
+# egglog needs parentheses even around a constructor without children.
+egglog_syntax(x) = isslot(x) ? "v$(x.idx)" : list(egglog_syntax, x)
 
 """
-    decode(problem, text)
+    decode(constructors, text)
 
 Rebuild exactly one ground Julia term from either engine's spelling. Look up
-each token in `problem.constructors` to recover leaf types and argument counts.
+each token in `constructors` to recover leaf types and argument counts.
 Reject unknown tokens, wrong arities and trailing input so a valid prefix
 cannot pass as the whole answer.
 """
-function decode(problem, text)
+function decode(constructors, text)
   tokens = split(replace(text, '(' => " ( ", ')' => " ) "))
   i = 0
   next() = i < length(tokens) ? tokens[i += 1] : error("incomplete answer")
@@ -54,7 +44,7 @@ function decode(problem, text)
     key = next()
     grouped = key == "("
     grouped && (key = next())
-    op = get(problem.constructors, key, nothing)
+    op = get(constructors, key, nothing)
     isnothing(op) && error("unknown answer token $key")
     if !(op isa Operator)
       grouped && next() != ")" && error("literal with children: $key")
@@ -86,27 +76,20 @@ egglog  (rewrite (C3x66697273746f66 v1 v2 v3) v1 :name "r1")
 are generated per job; the fixed-arity Rust grammar is shared across jobs.
 """
 function request(job, engine)
-  (; c, problem, backoff) = job
-  input = render(problem.input)
-  goal = isnothing(problem.goal) ? nothing : render(problem.goal)
-  rules = [(render(left), render(right)) for (left, right) in problem.rules]
+  (; case, backoff) = job
+  input = egg_syntax(job.input)
+  goal = case.kind == :proof ? egg_syntax(true) : nothing
+  rules = [(egg_syntax(left), egg_syntax(right)) for (left, right) in job.rules]
   decl = IOBuffer()
   print(decl, "(datatype T")
-  for (key, op) in sort!(collect(problem.constructors); by = first)
+  for (key, op) in sort!(collect(job.constructors); by = first)
     print(decl, " (", key, op isa Operator ? repeat(" T", op.arity) : "", ')')
   end
   println(decl, ")")
   println(decl, "(function BenchRoot () T :no-merge)")
-  for (i, (left, right)) in enumerate(problem.rules)
-    println(decl, "(rewrite ", render(left, true), ' ', render(right, true), " :name \"r$i\")")
+  for (i, (left, right)) in enumerate(job.rules)
+    println(decl, "(rewrite ", egglog_syntax(left), ' ', egglog_syntax(right), " :name \"r$i\")")
   end
-  JSON.json((; engine, id = c.id, budgets = c.budgets, backoff, node_limit = NODE_LIMIT, input, goal, rules,
-               declarations = String(take!(decl)), seed = render(problem.input, true)))
+  JSON.json((; engine, case.id, case.budgets, backoff, node_limit = NODE_LIMIT, input, goal, rules,
+               declarations = String(take!(decl)), seed = egglog_syntax(job.input)))
 end
-
-"""
-    portable_job(c)
-
-Pair a case with its translated rules and backoff settings.
-"""
-portable_job(c) = (; c, lower(c)..., backoff = backoff_settings(c.kind == :proof))

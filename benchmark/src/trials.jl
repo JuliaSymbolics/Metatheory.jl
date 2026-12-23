@@ -28,7 +28,7 @@ function checked_trial(job, solve, observe; setup = nothing, samples = 101)
   status = check_solve(job, before)
   status == "ok" || return result(status, (; before))
   isnothing(setup) || setup()
-  solve() == before.scalar || error("$(job.c.id): warmup mismatch")
+  solve() == before.scalar || error("$(job.case.id): warmup mismatch")
   trial = BenchmarkTools.run(trial_for(solve, setup); samples)
   after = observe()
   result(check_solve(job, after), (; before, after), trial)
@@ -56,7 +56,7 @@ function measure_rust(rc, job, engine; samples = 101)
   end
 end
 
-function compare(job::NamedTuple)
+function compare(job::Job)
   with_rust(egg_language((job,))) do rc
     rows = Dict{String,NamedTuple}("MT" => measure_mt(job))
     for engine in RUST_ENGINES
@@ -96,9 +96,7 @@ function compare(id::AbstractString)
   records = portable_cases()
   i = findfirst(c -> c.id == id, records)
   isnothing(i) && throw(ArgumentError("unknown or native-only benchmark: $id"))
-  compare(portable_job(records[i]))
+  compare(Job(records[i]))
 end
 
-function compare(theory, input; expected, budgets)
-  compare(portable_job(problem("local", theory, input; expected, budgets)))
-end
+compare(theory, input; expected, budgets) = compare(Job(problem("local", theory, input; expected, budgets)))

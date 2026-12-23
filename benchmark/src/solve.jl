@@ -63,8 +63,8 @@ A resource stop is recorded there but throws on the timed path.
 function mt_solve(job, passes = nothing)
   scalar = UInt64(0)
   params = backoff_params(job.backoff, NODE_LIMIT)
-  goal = job.c.kind == :proof ? true : nothing
-  solve(job.mt_rules, job.c.input, job.c.budgets, params; goal) do pass
+  goal = job.case.kind == :proof ? true : nothing
+  solve(job.mt_rules, job.case.input, job.case.budgets, params; goal) do pass
     (; g, report, term, initial_proved, proved) = pass
     cost = tree_cost(term)
     stop, rounds = isnothing(report) ? (:initial, 0) : (report.reason, report.iterations)
@@ -72,8 +72,8 @@ function mt_solve(job, passes = nothing)
     resource_limit = stop in (:eclasslimit, :enodelimit, :timelimit)
     if !isnothing(passes)
       partial = stop == :enodelimit
-      push!(passes, (; seed = render(seeded(pass.seed)), initial_proved, proved,
-                      answer = render(term),
+      push!(passes, (; seed = egg_syntax(seeded(pass.seed)), initial_proved, proved,
+                      answer = egg_syntax(term),
                       cost, rounds = rounds - partial, partial, stop = string(stop), resource_limit,
                       nodes = length(g.memo), classes = length(g.classes)))
     elseif resource_limit
@@ -103,13 +103,13 @@ the final proof and answer, and the scalar returned to the timer. Resource
 limits, inconsistent traces, missing proofs and wrong answers are unscored.
 """
 function check_solve(job, trace)
-  case = job.c
+  case = job.case
   any(pass -> pass.resource_limit, trace.passes) && return "resource_limit"
   length(trace.passes) <= length(case.budgets) || return "error"
-  seed = job.problem.input
+  seed = job.input
   for (pass, budget) in zip(trace.passes, case.budgets)
-    same_term(decode(job.problem, pass.seed), seed) && 0 <= pass.rounds <= budget || return "error"
-    seed = decode(job.problem, pass.answer)
+    same_term(decode(job.constructors, pass.seed), seed) && 0 <= pass.rounds <= budget || return "error"
+    seed = decode(job.constructors, pass.answer)
     pass.cost == tree_cost(seed) || return "wrong_answer"
   end
   (; cost, proved) = last(trace.passes)

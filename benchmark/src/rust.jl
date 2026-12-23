@@ -15,7 +15,7 @@ without changing the grammar.
 function egg_language(jobs)
   signatures = Dict{String,Int}()
   for job in jobs
-    for (key, op) in job.problem.constructors
+    for (key, op) in job.constructors
       op isa Operator && (signatures[key] = op.arity)
     end
   end
