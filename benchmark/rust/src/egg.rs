@@ -114,13 +114,12 @@ pub(super) struct Recipe<L: Language> {
     budgets: Vec<usize>,
     backoff: Backoff,
     node_limit: usize,
-    goal_hook: bool,
 }
 
 impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L> {
     /// Parse terms and patterns as `Custom` before converting them to `L`.
     /// This gives `SymbolLang` the same arity checks and preserves pattern
-    /// variables. Enable early goal checks for proofs outside the control.
+    /// variables.
     pub(super) fn new(req: &Request) -> Result<Self, String> {
         let expr = |text: &str| {
             parse::<Custom>(text, false).map(|ast| ast.into_iter().map(L::from).collect())
@@ -165,7 +164,6 @@ impl<L: Language + From<Custom> + fmt::Display + Send + Sync + 'static> Recipe<L
             budgets: req.budgets.clone(),
             backoff: req.backoff,
             node_limit: req.node_limit,
-            goal_hook: req.profile == "solve" && req.goal.is_some(),
         })
     }
 }
@@ -198,11 +196,7 @@ impl<L: Language + fmt::Display + 'static> Recipe<L> {
                 .with_node_limit(self.node_limit)
                 .with_expr(seed);
             if let Some(goal) = &self.goal {
-                runner = runner.with_expr(goal);
-            }
-            let initial_proved = reached(&runner);
-            if self.goal_hook {
-                runner = runner.with_hook(|r| {
+                runner = runner.with_expr(goal).with_hook(|r| {
                     if reached(r) {
                         Err("goal".into())
                     } else {
@@ -210,6 +204,7 @@ impl<L: Language + fmt::Display + 'static> Recipe<L> {
                     }
                 });
             }
+            let initial_proved = reached(&runner);
             let runner = runner.run(&self.rules);
             let proved = reached(&runner);
             let reason = runner

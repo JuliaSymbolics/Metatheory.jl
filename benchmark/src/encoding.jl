@@ -71,7 +71,7 @@ function decode(problem, text)
 end
 
 """
-    request(job; budgets = job.c.budgets)
+    request(job)
 
 Build the data sent to Rust for one job. Both egg runs get pairs of patterns.
 Egglog gets a datatype, a root function, named rewrites and separate seed text.
@@ -84,10 +84,9 @@ egglog  (rewrite (C3x66697273746f66 v1 v2 v3) v1 :name "r1")
 
 `C3` means a call with three arguments. The patterns, declarations and input
 are generated per job; the fixed-arity Rust grammar is shared across jobs.
-Override `budgets` for the one-round check of a two-round control.
 """
-function request(job; budgets = job.c.budgets)
-  (; c, profile, problem, backoff) = job
+function request(job)
+  (; c, problem, backoff) = job
   input = render(problem.input)
   goal = isnothing(problem.goal) ? nothing : render(problem.goal)
   rules = [(render(left), render(right)) for (left, right) in problem.rules]
@@ -103,18 +102,16 @@ function request(job; budgets = job.c.budgets)
   end
   seed = "(set (BenchRoot) $(render(problem.input, true)))\n"
   isnothing(goal) || (seed *= render(problem.goal, true) * "\n")
-  (; id = c.id, profile, budgets, backoff, node_limit = node_limit(profile), input, goal,
+  (; id = c.id, budgets = c.budgets, backoff, node_limit = NODE_LIMIT, input, goal,
      rules, declarations = String(take!(decl)), seed)
 end
 
 """
-    portable_job(c, profile = "solve")
+    portable_job(c)
 
-Pair a case and its translated rules with the JSON request sent to Rust. The
-profile must be registered for `c`.
+Pair a case and its translated rules with the JSON request sent to Rust.
 """
-function portable_job(c, profile = "solve")
-  profile in c.profiles || throw(ArgumentError("$(c.id): unsupported profile $profile"))
-  job = (; c, profile, lower(c)..., backoff = backoff_settings(c.kind == :proof))
+function portable_job(c)
+  job = (; c, lower(c)..., backoff = backoff_settings(c.kind == :proof))
   (; job..., payload = JSON.json(request(job)))
 end

@@ -31,16 +31,15 @@ Base.@kwdef struct Case
   normalize::Function = identity
   passes::Int = 0
   timeout::Int = 0
-  profiles::Tuple{Vararg{String}} = ()
   budgets::Vector{Int} = Int[]
 end
 @doc """
     Case(; id, kind, theory = RewriteRule[], input = nothing, expected = nothing,
-         normalize = identity, passes = 0, timeout = 0, profiles = (), budgets = Int[])
+         normalize = identity, passes = 0, timeout = 0, budgets = Int[])
 
 Describe one benchmark and how to recognize its answer. `kind` selects the
 native operation. Native proofs use `passes` attempts; `timeout` limits MT
-iterations per saturation, not seconds. Empty `profiles` means native only.
+iterations per saturation, not seconds. Empty `budgets` means native only.
 
 For cross-engine cases use `problem` to supply a positive round cap per pass.
 By default the answer must match `expected` without normalization.
@@ -48,24 +47,20 @@ By default the answer must match `expected` without normalization.
 
 """
     problem(id, theory, input; expected, budgets, normalize = identity,
-            passes = 0, timeout = 0, control = false)
+            passes = 0, timeout = 0)
 
 Make a portable `Case`. Only `expected === true` asks for a proof. Otherwise
 compare the extracted term to `expected`, applying `normalize` to the answer
 only when the case opts in.
 
 `budgets` must be a nonempty vector of positive `Int` round limits, one per
-pass. The `"solve"` profile can stop on proof. Set `control = true` to also
-require a `"fixed-2"` run that proves the goal in two rounds but not one.
-`passes` and `timeout` configure the separate native regression.
+pass. `passes` and `timeout` configure the separate native regression.
 """
-function problem(id, theory, input; expected, budgets, normalize = identity,
-                 passes = 0, timeout = 0, control = false)
+function problem(id, theory, input; expected, budgets, normalize = identity, passes = 0, timeout = 0)
   !isempty(budgets) && all(n -> n isa Int && n > 0, budgets) ||
     throw(ArgumentError("$id requires positive round budgets"))
-  profiles = control ? ("fixed-2", "solve") : ("solve",)
   kind = expected === true ? :proof : :math
-  Case(; id, kind, theory, input, expected, normalize, passes, timeout, profiles, budgets)
+  Case(; id, kind, theory, input, expected, normalize, passes, timeout, budgets)
 end
 
 """
@@ -85,11 +80,11 @@ function portable_cases()
     problem("prop_logic/prove1", prop, REWRITTEN;
             expected = true, budgets = [5, 5], passes = 2, timeout = 6),
     problem("prop_logic/demorgan", prop, DEMORGAN;
-            expected = true, budgets = [2], control = true, passes = 1, timeout = 10),
+            expected = true, budgets = [2], passes = 1, timeout = 10),
     problem("prop_logic/freges_theorem", prop, FREGE;
             expected = true, budgets = [5], passes = 1, timeout = 10),
     problem("calc_logic/demorgan", calc, DEMORGAN;
-            expected = true, budgets = [2], control = true, passes = 1, timeout = 10),
+            expected = true, budgets = [2], passes = 1, timeout = 10),
     problem("calc_logic/freges_theorem", calc, FREGE;
             expected = true, budgets = [6, 6], passes = 2, timeout = 10),
   ]
@@ -135,11 +130,5 @@ deferrals double the match limit and ban length.
 """
 backoff_settings(proof) = (; match_limit = proof ? 6_000 : 1_000, ban_length = 5)
 
-"""
-    node_limit(profile)
-
-Cap MT and egg at 20,000 nodes per portable solve pass and 15,000 per control
-pass. Even with backoff, egg needs more than 15,000 memo entries before the
-Frege restart. Egglog has no corresponding node limit.
-"""
-node_limit(profile) = profile == "solve" ? 20_000 : 15_000
+# Even with backoff, egg passes 15,000 nodes before the Frege restart. egglog has no node limit.
+const NODE_LIMIT = 20_000

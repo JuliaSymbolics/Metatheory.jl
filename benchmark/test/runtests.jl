@@ -9,10 +9,8 @@ fixture(rules, input; expected = true, budgets = [1]) = B.problem("fixture", rul
 
 @testset "registered cases" begin
   for c in B.cases()
-    @test B.native_check(c, B.native_call(c)()).ok
-    for profile in c.profiles
-      @test B.measure_mt(B.portable_job(c, profile); samples = 1).status == "ok"
-    end
+    @test B.native_check(c, B.native_call(c)())
+    isempty(c.budgets) || @test B.measure_mt(B.portable_job(c); samples = 1).status == "ok"
   end
 end
 

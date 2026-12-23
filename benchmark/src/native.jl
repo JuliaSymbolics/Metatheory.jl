@@ -1,27 +1,5 @@
 # The MT suite. Its `solve` group times the same work as the cross-engine trials.
-# The other solves are native regressions and count graph sizes on the clock.
-
-"""
-    EGraphSize()
-
-Start empty counters for classes, nodes, memo entries and iterations. Each
-completed pass adds its own graph totals, not just the size of the final graph.
-"""
-mutable struct EGraphSize
-  n_classes::Int
-  n_nodes::Int
-  n_memo::Int
-  iterations::Int
-  EGraphSize() = new(0, 0, 0, 0)
-end
-
-function add!(s::EGraphSize, g::EGraph, iterations = 0)
-  s.n_classes += length(g.classes)
-  s.n_nodes += sum((length(c.nodes) for c in values(g.classes)); init = 0)
-  s.n_memo += length(g.memo)
-  s.iterations += iterations
-  s
-end
+# The other solves are native regressions.
 
 """
     backoff_params(schedulerparams, enodelimit = 15_000)
@@ -35,59 +13,51 @@ backoff_params(schedulerparams, enodelimit = 15_000) = SaturationParams(;
   schedulerparams, timer = false)
 
 """
-    native_solve(c)
+    native_solve(case)
 
-Solve case `c` with its original Julia theory. Return the last term, the graph
-counters of all passes and whether the last graph proved the goal.
+Solve `case` with its original Julia theory. Return the last term and whether
+the last graph proved the goal.
 """
-function native_solve(c)
-  params = c.kind == :interpreter ? SaturationParams(scheduler = Schedulers.SimpleScheduler) :
-           backoff_params(backoff_settings(c.kind == :proof))
-  goal = c.kind == :math ? nothing : c.expected
-  size = EGraphSize()
+function native_solve(case)
+  params = case.kind == :interpreter ? SaturationParams(scheduler = Schedulers.SimpleScheduler) :
+           backoff_params(backoff_settings(case.kind == :proof))
+  goal = case.kind == :math ? nothing : case.expected
   proved = false
-  answer = solve(c.theory, c.input, fill(c.timeout, c.passes), params; goal) do pass
-    add!(size, pass.g, isnothing(pass.report) ? 0 : pass.report.iterations)
+  answer = solve(case.theory, case.input, fill(case.timeout, case.passes), params; goal) do pass
     proved = pass.proved
   end
-  answer, size, proved
+  answer, proved
 end
 
 """
-    native_call(c)
+    native_call(case)
 
-Choose the zero-argument function to benchmark for case `c` before timing.
+Choose the zero-argument function to benchmark for `case` before timing.
 Graph operations return graphs, rewriting returns a term, and saturation
-returns an answer with size and proof information for `native_check`.
+returns an answer and whether the goal was proved.
 """
-function native_call(c)
-  x, t = c.input, c.theory
-  c.kind == :constructor && return () -> EGraph()
-  c.kind == :addexpr && return () -> EGraph(x)
-  c.kind == :rewrite && return () -> rewrite(x, t)
-  c.kind in (:math, :proof, :interpreter) && return () -> native_solve(c)
-  error("unknown native case $(c.id)")
+function native_call(case)
+  x, t = case.input, case.theory
+  case.kind == :constructor && return () -> EGraph()
+  case.kind == :addexpr && return () -> EGraph(x)
+  case.kind == :rewrite && return () -> rewrite(x, t)
+  case.kind in (:math, :proof, :interpreter) && return () -> native_solve(case)
+  error("unknown native case $(case.id)")
 end
 
 """
-    native_check(c, result)
+    native_check(case, result)
 
-Check one untimed native result and return `ok` with its details.
-Construction needs an empty memo, insertion a populated root, and rewriting
-or saturation the expected answer. Proofs and the interpreter also need a
-successful goal check.
+Check one untimed native result. Construction needs an empty memo, insertion a
+populated root, and rewriting or saturation the expected answer. Proofs and the
+interpreter also need a successful goal check.
 """
-function native_check(c, result)
-  if c.kind == :rewrite
-    return (ok = accepts(c, result), answer = string(result))
-  elseif result isa EGraph
-    size = add!(EGraphSize(), result)
-    ok = c.kind == :constructor ? size.n_memo == 0 : !isempty(result[result.root].nodes)
-    return (; ok, size)
-  end
-  answer, size, proved = result
-  ok = (c.kind == :math || proved) && accepts(c, answer)
-  (; ok, size, proved, answer = string(answer))
+function native_check(case, result)
+  case.kind == :constructor && return length(result.memo) == 0
+  case.kind == :addexpr && return !isempty(result[result.root].nodes)
+  case.kind == :rewrite && return accepts(case, result)
+  answer, proved = result
+  (case.kind == :math || proved) && accepts(case, answer)
 end
 
 """
@@ -101,13 +71,13 @@ the Rust engines get. Building the group neither runs trials nor loads Rust.
 function native_suite(records)
   suite = BenchmarkGroup()
   solves = suite["solve"] = BenchmarkGroup()
-  for c in records
-    group, key = split(c.id, '/')
+  for case in records
+    group, key = split(case.id, '/')
     haskey(suite, group) || (suite[group] = BenchmarkGroup())
-    suite[group][key] = trial_for(native_call(c))
-    "solve" in c.profiles || continue
-    job = portable_job(c)
-    solves[c.id] = trial_for(() -> mt_solve(job))
+    suite[group][key] = trial_for(native_call(case))
+    isempty(case.budgets) && continue
+    job = portable_job(case)
+    solves[case.id] = trial_for(() -> mt_solve(job))
   end
   suite
 end

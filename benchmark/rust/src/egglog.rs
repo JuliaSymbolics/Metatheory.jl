@@ -92,7 +92,6 @@ pub(super) struct LogCase {
     input: String,
     budgets: Vec<usize>,
     goal: bool,
-    bounded: bool,
     backoff: Backoff,
     prepared: bool,
     staged: Vec<Vec<Pass>>,
@@ -175,7 +174,6 @@ impl LogCase {
             input: req.input.clone(),
             budgets: req.budgets.clone(),
             goal,
-            bounded: req.profile == "solve",
             backoff: req.backoff,
             prepared,
             staged: Vec::new(),
@@ -313,16 +311,14 @@ impl LogCase {
     }
 
     /// Consume one staged set of passes. Step up to each round cap, stopping
-    /// at a fixpoint or, outside the control, on proof. Egglog has no native
-    /// counterpart to egg's node cap. Extract the smallest term and use it
-    /// for the next pass only if the proof still needs a restart.
+    /// at a fixpoint or on proof. Egglog has no native counterpart to egg's
+    /// node cap. Extract the smallest term and use it for the next pass only
+    /// if the proof still needs a restart.
     ///
     /// Return the cost and proof bit. When requested, record each step and
     /// the priming evidence for the cold-versus-prepared check.
     pub(super) fn solve(&mut self, mut trace: Option<&mut Vec<Json>>) -> Result<u64, String> {
         let graphs = self.staged.pop().ok_or("egglog solve was not staged")?;
-        let poll_goal = self.goal && self.bounded;
-        let observe_goal = self.goal && (poll_goal || trace.is_some());
         let mut previous = None;
         for (pass, (frame, &cap)) in graphs.into_iter().zip(&self.budgets).enumerate() {
             let Pass {
@@ -335,7 +331,8 @@ impl LogCase {
             self.insert(&mut graph, dag, *best)
                 .map_err(|e| format!("egglog seed pass {}: {e}", pass + 1))?;
             drop(previous.take());
-            let mut root = observe_goal
+            let mut root = self
+                .goal
                 .then(|| Self::read_root(&graph, self.goal))
                 .transpose()?;
             let initial_proved = root.is_some_and(|(_, proved)| proved);
@@ -343,7 +340,7 @@ impl LogCase {
             let mut steps = trace.as_ref().map(|_| Vec::new());
             let mut rounds = 0;
             let mut stop = "initial";
-            if !(poll_goal && initial_proved) {
+            if !initial_proved {
                 stop = "iteration_limit";
                 for _ in 0..cap {
                     let report = graph
@@ -352,7 +349,8 @@ impl LogCase {
                             format!("egglog pass {}, round {}: {e}", pass + 1, rounds + 1)
                         })?;
                     rounds += 1;
-                    root = observe_goal
+                    root = self
+                        .goal
                         .then(|| Self::read_root(&graph, self.goal))
                         .transpose()?;
                     let proved = root.is_some_and(|(_, proved)| proved);
@@ -364,7 +362,7 @@ impl LogCase {
                             .collect();
                         steps.push(json!({"matches": matches, "tuples": graph.num_tuples(), "proved": proved}));
                     }
-                    if poll_goal && proved {
+                    if proved {
                         stop = "goal";
                         break;
                     }

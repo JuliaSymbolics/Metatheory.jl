@@ -3,7 +3,7 @@
 
 # Rewrite `ex` with theory `t`, using a fresh e-graph for each entry of `timeouts`. A pass starts from the
 # smallest term of the pass before. Stop once `goal` is proved equal to the input. Without a goal, run one pass.
-function solve(on_pass, t, ex, timeouts, params; goal = nothing, poll = true)
+function solve(on_pass, t, ex, timeouts, params; goal = nothing)
   proving = !isnothing(goal)
   for timeout in timeouts
     g = EGraph(ex)
@@ -11,8 +11,8 @@ function solve(on_pass, t, ex, timeouts, params; goal = nothing, poll = true)
     reached = (g::EGraph) -> proving && in_same_class(g, g.root, target)
     initial_proved = reached(g)
     params.timeout = timeout
-    params.goal = poll ? reached : (::EGraph) -> false
-    report = poll && initial_proved ? nothing : saturate!(g, t, params)
+    params.goal = reached
+    report = initial_proved ? nothing : saturate!(g, t, params)
     proved = reached(g)
     term = extract!(g, astsize)
     on_pass((; g, report, seed = ex, term, initial_proved, proved))
@@ -49,22 +49,22 @@ function oracle(c, answer, cost, proved)
 end
 
 """
-    mt_solve(job, passes = nothing, budgets = job.c.budgets)
+    mt_solve(job, passes = nothing)
 
 Run MT on the directed Julia rules. Each pass gets a fresh graph. If the goal
 remains unproved, seed the next pass with the smallest extracted expression.
 A round is a search, application and rebuild iteration. MT can detect a proof
-during application; `"fixed-2"` omits that early goal check.
+during application.
 
 Return `2 * cost + proved` as a cheap scalar for timing. With a `passes`
 collection, also record the seed, answer, cost, rounds and stop for each pass.
 A resource stop is recorded there but throws on the timed path.
 """
-function mt_solve(job, passes = nothing, budgets = job.c.budgets)
+function mt_solve(job, passes = nothing)
   scalar = UInt64(0)
-  params = backoff_params(job.backoff, node_limit(job.profile))
+  params = backoff_params(job.backoff, NODE_LIMIT)
   goal = job.c.kind == :proof ? true : nothing
-  solve(job.mt_rules, job.c.input, budgets, params; goal, poll = job.profile == "solve") do pass
+  solve(job.mt_rules, job.c.input, job.c.budgets, params; goal) do pass
     (; g, report, term, initial_proved, proved) = pass
     cost = tree_cost(term)
     stop, rounds = isnothing(report) ? (:initial, 0) : (report.reason, report.iterations)
@@ -84,46 +84,37 @@ function mt_solve(job, passes = nothing, budgets = job.c.budgets)
 end
 
 """
-    mt_diagnostics(job, budgets = job.c.budgets)
+    mt_diagnostics(job)
 
-Collect MT's pass traces and scalar outside the clock. Supply `[1]` to see
-whether a two-round control would already succeed after one round.
+Collect MT's pass traces and scalar outside the clock.
 """
-function mt_diagnostics(job, budgets = job.c.budgets)
+function mt_diagnostics(job)
   passes = []
-  scalar = mt_solve(job, passes, budgets)
+  scalar = mt_solve(job, passes)
   (; passes, scalar)
 end
 
 """
-    check_solve(job, d, control = nothing)
+    check_solve(job, trace)
 
 Return `"ok"` only for a valid solve trace. Check the original seed, each
 restart against the preceding answer, pass and round limits, tree costs,
-the final proof and answer, and the scalar returned to the timer.
-
-For `"fixed-2"`, `control` must show one unproved round and the main trace
-must show two rounds ending in proof. Neither may start proved. Resource
+the final proof and answer, and the scalar returned to the timer. Resource
 limits, inconsistent traces, missing proofs and wrong answers are unscored.
 """
-function check_solve(job, d, control = nothing)
-  c = job.c
-  p = last(d.passes)
-  any(t -> t.resource_limit, d.passes) && return "resource_limit"
-  length(d.passes) <= length(c.budgets) || return "error"
+function check_solve(job, trace)
+  case = job.c
+  any(pass -> pass.resource_limit, trace.passes) && return "resource_limit"
+  length(trace.passes) <= length(case.budgets) || return "error"
   seed = job.problem.input
-  for (i, pass) in enumerate(d.passes)
-    same_term(decode(job.problem, pass.seed), seed) && 0 <= pass.rounds <= c.budgets[i] || return "error"
+  for (pass, budget) in zip(trace.passes, case.budgets)
+    same_term(decode(job.problem, pass.seed), seed) && 0 <= pass.rounds <= budget || return "error"
     seed = decode(job.problem, pass.answer)
     pass.cost == tree_cost(seed) || return "wrong_answer"
   end
-  if job.profile == "fixed-2"
-    q = only(control.passes)
-    q.resource_limit && return "resource_limit"
-    !q.initial_proved && !q.proved && q.rounds == 1 && !p.initial_proved && p.rounds == 2 || return "wrong_answer"
-  end
-  c.kind == :proof && !p.proved && return "unproved"
-  oracle(c, seed, p.cost, p.proved) && d.scalar == 2p.cost + p.proved ? "ok" : "wrong_answer"
+  (; cost, proved) = last(trace.passes)
+  case.kind == :proof && !proved && return "unproved"
+  oracle(case, seed, cost, proved) && trace.scalar == 2cost + proved ? "ok" : "wrong_answer"
 end
 
 """
