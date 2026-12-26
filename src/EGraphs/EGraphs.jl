@@ -41,8 +41,6 @@ export astsize
 export astsize_inv
 export getcost!
 
-export Sub
-
 include("Schedulers.jl")
 export Schedulers
 using .Schedulers
