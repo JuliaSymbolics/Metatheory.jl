@@ -135,12 +135,6 @@ function eqsat_search!(
 end
 
 
-function drop_n!(D::CircularDeque, nn)
-    D.n -= nn
-    tmp = D.first + nn
-    return D.first = tmp > D.capacity ? 1 : tmp
-end
-
 instantiate_enode!(bindings::Bindings, g::EGraph, p::Any)::EClassId = add!(g, ENodeLiteral(p))
 instantiate_enode!(bindings::Bindings, g::EGraph, p::PatVar)::EClassId = bindings[p.idx][1]
 function instantiate_enode!(bindings::Bindings, g::EGraph, p::PatTerm)::EClassId
