@@ -70,3 +70,11 @@ end
     @test in_same_set(G.uf, t5, EClassId(1)) == true
     @test in_same_set(G.uf, t6, EClassId(1)) == true
 end
+
+@testset "E-node hashing uses the cache without allocating" begin
+    cached_hash_allocs(n) = (hash(n); @allocated hash(n))
+    for n in (ENodeLiteral(:a), ENodeTerm(:call, :f, Expr, [EClassId(1), EClassId(2)]))
+        cached_hash_allocs(n)
+        @test cached_hash_allocs(n) == 0
+    end
+end

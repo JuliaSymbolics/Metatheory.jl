@@ -13,10 +13,10 @@ const TermTypes = Dict{Tuple{Any, Int}, Type}
 const Bindings = Base.ImmutableDict{Int, Tuple{Int, Int}}
 const DEFAULT_BUFFER_SIZE = 1048576
 
-struct ENodeLiteral <: AbstractENode
-    value
-    hash::Ref{UInt}
-    ENodeLiteral(a) = new(a, Ref{UInt}(0))
+mutable struct ENodeLiteral <: AbstractENode
+    const value::Any
+    hash::UInt # hash cache
+    ENodeLiteral(a) = new(a, zero(UInt))
 end
 
 Base.:(==)(a::ENodeLiteral, b::ENodeLiteral) = hash(a) == hash(b)
@@ -28,10 +28,10 @@ TermInterface.arity(n::ENodeLiteral) = 0
 
 function Base.hash(t::ENodeLiteral, salt::UInt)
     !iszero(salt) && return hash(hash(t, zero(UInt)), salt)
-    h = t.hash[]
+    h = t.hash
     !iszero(h) && return h
-    h′ = hash(t.value, salt)
-    t.hash[] = h′
+    h′ = hash(t.value, salt)::UInt
+    t.hash = h′
     return h′
 end
 
@@ -41,8 +41,8 @@ mutable struct ENodeTerm <: AbstractENode
     operation::Any
     symtype::Type
     args::Vector{EClassId}
-    hash::Ref{UInt} # hash cache
-    ENodeTerm(exprhead, operation, symtype, c_ids) = new(exprhead, operation, symtype, c_ids, Ref{UInt}(0))
+    hash::UInt # hash cache
+    ENodeTerm(exprhead, operation, symtype, c_ids) = new(exprhead, operation, symtype, c_ids, zero(UInt))
 end
 
 
@@ -63,10 +63,10 @@ TermInterface.arity(n::ENodeTerm) = length(n.args)
 # Shaves off a lot of time in accessing dictionaries with ENodes as keys.
 function Base.hash(t::ENodeTerm, salt::UInt)
     !iszero(salt) && return hash(hash(t, zero(UInt)), salt)
-    h = t.hash[]
+    h = t.hash
     !iszero(h) && return h
     h′ = hash(t.args, hash(t.exprhead, hash(t.operation, salt)))
-    t.hash[] = h′
+    t.hash = h′
     return h′
 end
 
@@ -293,7 +293,7 @@ function canonicalize!(g::EGraph, n::ENodeTerm)
     for (i, arg) in enumerate(n.args)
         n.args[i] = find(g, arg)
     end
-    n.hash[] = UInt(0)
+    n.hash = zero(UInt)
     return n
 end
 
