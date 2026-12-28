@@ -5,6 +5,11 @@ using Test
 
 doctest(Metatheory)
 
+@testset "Sub is not exported" begin
+    @test :Sub ∉ names(Metatheory.EGraphs)
+    @test :Sub ∉ names(Metatheory)
+end
+
 function test(file::String)
     @info file
     return @eval @time @safetestset $file begin
