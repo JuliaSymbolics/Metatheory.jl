@@ -1,0 +1,67 @@
+using Metatheory, Test, TermInterface
+
+# https://github.com/JuliaSymbolics/Metatheory.jl/issues/331
+# A pattern variable as the operation of a term, as in `(~f)(~x)`.
+
+"`rule` rewrites `term` to `expected`, or does not match it if `expected` is `nothing`."
+function test_rewrite(rule, term, expected)
+  @test rule(term) == expected
+end
+
+@testset "Building a term from the operation" begin
+  test_rewrite(@rule(apply(~f, ~x) --> (~f)(~x)), :(apply(sin, a)), :(sin(a)))
+  test_rewrite(@rule((~f)(~x) --> (~f)(~x, ~x)), :(sin(1)), :(sin(1, 1)))
+  test_rewrite(@rule((~f)(~~xs) --> (~f)(~~xs, 0)), :(f(a, b)), :(f(a, b, 0)))
+  test_rewrite(@rule((~f)((~h)(~x)) --> (~h)((~f)(~x))), :(sin(cos(1))), :(cos(sin(1))))
+  test_rewrite(@rule((~f)(~x) --> (~f)(~x, ~x)), :(Base.sin(1)), :(Base.sin(1, 1)))
+  # A function object stays the same object: another function can have its name
+  test_rewrite(@rule((~f)(~x) --> (~f)(~x, ~x)), Expr(:call, sin, 1), Expr(:call, sin, 1, 1))
+end
+
+@testset "The operation as an argument" begin
+  test_rewrite(@rule((~f)(~x) --> apply(~f, ~x)), :(sin(1)), :(apply(sin, 1)))
+  test_rewrite(@rule((~f)(~x) --> apply(~f, ~x)), :(Base.sin(1)), :(apply(Base.sin, 1)))
+  test_rewrite(inv(@rule(apply(~f, ~x) --> (~f)(~x))), :(sin(a)), :(apply(sin, a)))
+  test_rewrite(@rule((~f)() --> k(~f)), :(foo()), :(k(foo)))
+end
+
+@testset "Matching only calls" begin
+  r = @rule (~f)(~x) --> h(~x)
+  test_rewrite(r, :(sin(1)), :(h(1)))
+  test_rewrite(r, :a, nothing)
+  test_rewrite(r, :(foo(1, 2)), nothing)
+  test_rewrite(@rule((~f)(~x, ~y) --> h(~x)), :(a[1]), nothing)
+  test_rewrite(@rule(g((~h)(~x)) --> k(~x)), :(g(a)), nothing)
+  test_rewrite(@rule(g((~f)()) --> k(~f)), :(g(a)), nothing)
+end
+
+@testset "In a nested term" begin
+  test_rewrite(@rule(g((~h)(~x)) --> k(~x)), :(g(sin(1))), :(k(1)))
+  test_rewrite(@rule(g(~y, (~h)(~x)) --> (~h)(~y)), :(g(b, sin(1))), :(sin(b)))
+  test_rewrite(@rule(g(~~ys, (~h)(~x)) --> (~h)(~~ys)), :(g(b, c, sin(1))), :(sin(b, c)))
+end
+
+@testset "Several occurrences" begin
+  twice = @rule (~f)((~f)(~x)) --> (~f)(~x)
+  test_rewrite(twice, :(sin(sin(1))), :(sin(1)))
+  test_rewrite(twice, :(sin(cos(1))), nothing)
+  test_rewrite(@rule((~f)(~f) --> k(~f)), :(sin(sin)), :(k(sin)))
+
+  argument_first = @rule p(~f, (~f)(~x)) --> k(~x)
+  test_rewrite(argument_first, :(p(sin, sin(1))), :(k(1)))
+  test_rewrite(argument_first, :(p(cos, sin(1))), nothing)
+
+  operation_first = @rule p((~f)(~x), ~f) --> k(~x)
+  test_rewrite(operation_first, :(p(sin(1), sin)), :(k(1)))
+  test_rewrite(operation_first, :(p(sin(1), cos)), nothing)
+end
+
+@testset "Types" begin
+  test_rewrite(@rule((~f::Symbol)(~x) --> h(~x)), :(sin(1)), :(h(1)))
+  test_rewrite(@rule((~f::Function)(~x) --> h(~x)), :(sin(1)), nothing)
+  test_rewrite(@rule((~f::Function)(~x) --> h(~x)), Expr(:call, sin, 1), :(h(1)))
+end
+
+@testset "A segment variable is not an operation" begin
+  @test_throws InvalidRuleError @macroexpand @rule (~~f)(~x) --> h(~x)
+end

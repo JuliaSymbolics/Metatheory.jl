@@ -111,7 +111,15 @@ function makepattern(ex::Expr, pvars, slots, mod = @__MODULE__, splat = false)::
   if iscall(ex)
     op = operation(ex)
     # If operation is a pattern variable
-    iscall(op) && operation(op) == :(~) && (op = makepattern(op, pvars, slots, mod))
+    if iscall(op) && operation(op) == :(~)
+      op = makepattern(op, pvars, slots, mod)
+      op.type === PAT_SEGMENT && throw(
+        InvalidRuleError(
+          "the segment variable `~~$(op.name)` is the operation of a term, which is one object, not a sequence of terms: \
+           write `~$(op.name)`",
+        ),
+      )
+    end
     # Optionally quote function objects
     args = arguments(ex)
     if op === :(~) # is a variable or segment
