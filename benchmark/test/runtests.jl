@@ -5,7 +5,7 @@ include("../src/Benchmarks.jl")
 include("../src/RustEngines.jl")
 const B, R = Benchmarks, RustEngines
 
-fixture(rules, input; expected = true, rounds = [1]) = B.Case("fixture", rules, input; expected, rounds)
+fixture(rules, input; expected = true, rounds = [1], kw...) = B.Case("fixture", rules, input; expected, rounds, kw...)
 
 @testset "Metatheory suite" begin
   for case in B.CASES
@@ -85,6 +85,7 @@ end
   @test status(fixture(RewriteRule[], :x), true; proved = true, stop = "goal") == "ok"
   @test status(fixture(RewriteRule[], :x; expected = :(f(true))), :(f(1))) == "wrong_answer"
   @test status(fixture(RewriteRule[], :x; expected = :((a + b) + d)), :((d + b) + a)) == "wrong_answer"
+  @test status(fixture(RewriteRule[], :x; expected = :(a + b + d)), :((a + b) + d)) == "ok"
 
   pick = [@rule pick(~x, ~y) --> ~x]
   measure(expected) = B.measure_mt(fixture(pick, :(pick(a, b)); expected); samples = 2)

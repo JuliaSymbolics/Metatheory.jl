@@ -1,21 +1,17 @@
-# Like egg and egglog, count the matches of each direction of an equality separately.
-directions(r::EqualityRule) = (direct_left_to_right(r), direct_right_to_left(r))
-directions(r) = (r,)
-directed(theory) = RewriteRule[d for r in theory for d in directions(r)]
-
 const STOPS =
   Dict(:goalreached => "goal", :saturated => "saturated", :timeout => "round_limit", :enodelimit => "node_limit")
 
 # Run one pass per round limit, until the goal is proved. Without a goal, run one pass.
-# A pass starts from the smallest term of the pass before.
-function solve(case, theory; backoff = backoff(case), passes = nothing)
+# A pass starts from the smallest term of the pass before. Return what each pass did.
+function solve(case)
+  passes = Pass[]
   input = case.input
   for limit in case.rounds
     g = EGraph(input)
     goal = isproof(case) ? addexpr!(g, true) : nothing
     proved(g) = !isnothing(goal) && in_same_class(g, g.root, goal)
     if proved(g)
-      isnothing(passes) || push!(passes, Pass(input, true, 0, "goal"))
+      push!(passes, Pass(input, true, 0, "goal"))
       break
     end
     params = SaturationParams(;
@@ -24,27 +20,19 @@ function solve(case, theory; backoff = backoff(case), passes = nothing)
       enodelimit = NODE_LIMIT,
       eclasslimit = 0,
       scheduler = Schedulers.BackoffScheduler,
-      schedulerparams = backoff,
+      schedulerparams = case.backoff,
       timer = false,
     )
-    report = saturate!(g, theory, params)
+    report = saturate!(g, case.theory, params)
     input = extract!(g, astsize)
     reached = report.reason === :goalreached
-    isnothing(passes) || push!(passes, Pass(input, reached, report.iterations, STOPS[report.reason]))
+    push!(passes, Pass(input, reached, report.iterations, STOPS[report.reason]))
     (reached || !isproof(case)) && break
   end
-  input
+  passes
 end
 
-function measure_mt(case; backoff = backoff(case), samples = 101)
-  theory = directed(case.theory)
-  function observe()
-    passes = Pass[]
-    solve(case, theory; backoff, passes)
-    passes
-  end
-  measure(case, () -> solve(case, theory; backoff), observe; samples)
-end
+measure_mt(case; samples = 101) = measure(case, () -> solve(case); samples)
 
 function nested_expr(rng, level)
   letter() = Symbol(rand(rng, 'a':'z'))
@@ -73,7 +61,7 @@ function native_suite()
   suite["while_superinterpreter"]["while_10"] = @benchmarkable interpret($WHILE_10, 10)
   # The same problems as the Rust engines.
   for case in CASES
-    suite["solve"][case.id] = @benchmarkable solve($case, $(directed(case.theory))) evals = 1 samples = 101 seconds = 1
+    suite["solve"][case.id] = @benchmarkable solve($case) evals = 1 samples = 101 seconds = 1
   end
   suite
 end

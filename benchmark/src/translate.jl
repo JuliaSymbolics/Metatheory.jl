@@ -28,6 +28,10 @@ function constructor(p::Pat)
   Operator(p.name, p.children, p.iscall)
 end
 
+# egg and egglog have no bidirectional rule: their syntax for one makes two rules.
+directions(r::EqualityRule) = (direct_left_to_right(r), direct_right_to_left(r))
+directions(r) = (r,)
+
 rewrites(r::DirectedRule) = ((r.left, r.right),)
 # Rust cannot call Julia, so a Boolean fold becomes one ground rule for each combination of inputs.
 function rewrites(r::DynamicRule)
@@ -137,12 +141,12 @@ function egglog_program(program)
   String(take!(io))
 end
 
-function request(program, engine; backoff = backoff(program.case))
+function request(program, engine)
   (; case, input, rules) = program
   JSON.json((;
     engine,
     case.rounds,
-    backoff,
+    case.backoff,
     node_limit = NODE_LIMIT,
     input = egg_syntax(input),
     goal = isproof(case) ? egg_syntax(true) : nothing,

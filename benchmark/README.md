@@ -135,7 +135,11 @@ through a round, and the other two only look between rounds. On the other hand, 
 its rules before the clock starts (the "get ready" step above), and Metatheory does some of that work
 on the clock, once for every new e-graph.
 
-All of them ban a rule for a few rounds when it matches too often. Metatheory and egg count every
+A rule like `(p || q) == (q || p)` works in both directions. To Metatheory that's one rule. egg and
+egglog can write it as one too, but they turn it into two, so two is what we give them.
+
+All of them ban a rule for a few rounds when it matches too often. Metatheory counts both directions of
+an equality together and bans them together, the other two do it separately. Metatheory and egg count every
 match, but egglog counts only the new ones and those it had held back, so a rule can be banned in one
 engine and still running in another. egglog also has no limit on the number of nodes.
 

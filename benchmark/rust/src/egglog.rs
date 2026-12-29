@@ -3,7 +3,7 @@ use ::egglog::{
     api::RawValues,
     ast::Parser,
     scheduler::{Matches, Scheduler, SchedulerId},
-    EGraph, Error, Read, Term, TermDag, TermId, Write,
+    EGraph, Error, FullState, Read, Term, TermDag, TermId, Value, Write,
 };
 use std::{collections::BTreeMap, fmt};
 
@@ -69,6 +69,18 @@ impl fmt::Display for Answer {
     }
 }
 
+/// Add a term, children first. Adding a term again returns the same e-class.
+fn add_term(state: &mut FullState<'_, '_>, dag: &TermDag, id: TermId) -> Result<Value, Error> {
+    let Term::App(name, children) = dag.get(id) else {
+        return Err(Error::ExtractError("the term is not a constructor".into()));
+    };
+    let args = children
+        .iter()
+        .map(|&child| add_term(state, dag, child))
+        .collect::<Result<_, _>>()?;
+    state.add(name, RawValues(args))
+}
+
 pub(super) struct Egglog {
     /// The rules and operators, without terms.
     empty: EGraph,
@@ -114,30 +126,11 @@ impl Egglog {
         Ok((graph, scheduler))
     }
 
-    /// An extracted TermDag may contain other terms. Restart from the answer alone, children first.
+    /// An extracted TermDag may contain other terms. Restart from the answer alone.
     fn insert(&self, graph: &mut EGraph, term: &Answer) -> Result<(), Error> {
         graph.update(|mut state| {
-            let mut values = vec![None; term.dag.size()];
-            let mut pending = vec![(term.root, false)];
-            while let Some((id, ready)) = pending.pop() {
-                if values[id].is_some() {
-                    continue;
-                }
-                let Term::App(name, children) = term.dag.get(id) else {
-                    return Err(Error::ExtractError("the term is not a constructor".into()));
-                };
-                if !ready && !children.is_empty() {
-                    pending.push((id, true));
-                    pending.extend(children.iter().rev().map(|&child| (child, false)));
-                    continue;
-                }
-                let args = children
-                    .iter()
-                    .map(|&child| values[child].unwrap())
-                    .collect();
-                values[id] = Some(state.add(name, RawValues(args))?);
-            }
-            state.set(ROOT, RawValues(vec![]), values[term.root].unwrap())?;
+            let root = add_term(&mut state, &term.dag, term.root)?;
+            state.set(ROOT, RawValues(vec![]), root)?;
             if self.proof {
                 state.add(GOAL, RawValues(vec![]))?;
             }

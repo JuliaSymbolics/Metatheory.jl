@@ -2,8 +2,7 @@ module RustEngines
 
 using JSON, Metatheory, RustCall
 using FileWatching.Pidfile: mkpidlock
-using ..Benchmarks:
-  CASES, Case, Comparison, ENGINES, NODE_LIMIT, Pass, backoff, directions, isproof, measure, measure_mt, nested
+using ..Benchmarks: CASES, Case, Comparison, ENGINES, NODE_LIMIT, Pass, isproof, measure, measure_mt, nested
 
 include("translate.jl")
 
@@ -26,8 +25,8 @@ function with_rust(f, programs)
   Base.invokelatest(f, rc)
 end
 
-function measure_rust(rc, program, engine; backoff = backoff(program.case), samples = 101)
-  prepared = RustCall.unwrap(rc.Prepared(request(program, engine; backoff)))
+function measure_rust(rc, program, engine; samples = 101)
+  prepared = RustCall.unwrap(rc.Prepared(request(program, engine)))
   function observe()
     map(JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))) do pass
       Pass(decode(program.constructors, pass.answer), pass.proved, pass.rounds, pass.stop)
@@ -36,7 +35,7 @@ function measure_rust(rc, program, engine; backoff = backoff(program.case), samp
   solve_case = rc.solve_case
   setup() = RustCall.unwrap(rc.stage(prepared))
   try
-    measure(program.case, () -> RustCall.unwrap(solve_case(prepared)), observe; setup, samples)
+    measure(program.case, () -> RustCall.unwrap(solve_case(prepared)); observe, setup, samples)
   finally
     finalize(prepared)
   end

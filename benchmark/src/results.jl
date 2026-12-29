@@ -29,11 +29,12 @@ function check(case, passes)
   if case.normalize !== identity && term_size(answer) != term_size(nested(case.expected))
     return "wrong_answer"
   end
-  same_term(case.normalize(answer), case.expected) ? "ok" : "wrong_answer"
+  same_term(case.normalize(answer), case.normalize(nested(case.expected))) ? "ok" : "wrong_answer"
 end
 
+# Time `solve`. `observe` solves once off the clock and returns what each pass did.
 # `evals = 1`, because a staged egglog graph is used only once.
-function measure(case, solve, observe; setup = Returns(nothing), samples = 101)
+function measure(case, solve; observe = solve, setup = Returns(nothing), samples = 101)
   passes = observe()
   status = check(case, passes)
   status == "ok" || return Result(status, passes, nothing)

@@ -1,9 +1,9 @@
 negation = @theory x begin
   !x --> true
 end
-# Four matches exceed the limits 1 and 2. Idle bans are skipped, so the rule fires in round 3.
-banned(rounds) = fixture(negation, :(!(!(!(!p)))); rounds = [rounds])
 const BACKOFF = (match_limit = 1, ban_length = 5)
+# Four matches exceed the limits 1 and 2. Idle bans are skipped, so the rule fires in round 3.
+banned(rounds) = fixture(negation, :(!(!(!(!p)))); rounds = [rounds], backoff = BACKOFF)
 
 # Round 1 removes a wrapper. The second pass proves the goal only if the restart keeps the children in order.
 ternary = @theory x y z begin
@@ -22,9 +22,8 @@ restarts = [
 programs = R.Program.([banned(2); banned(3); first.(restarts); B.CASES])
 R.with_rust(programs) do rc
   @testset "$engine" for engine in B.ENGINES
-    measure(case; kw...) =
-      engine == "MT" ? B.measure_mt(case; samples = 2, kw...) :
-      R.measure_rust(rc, R.Program(case), engine; samples = 2, kw...)
+    measure(case) =
+      engine == "MT" ? B.measure_mt(case; samples = 2) : R.measure_rust(rc, R.Program(case), engine; samples = 2)
 
     @testset "$(case.id)" for case in B.CASES
       result = measure(case)
@@ -37,7 +36,7 @@ R.with_rust(programs) do rc
     @test only(initial.passes).rounds == 0
 
     for (rounds, status) in (2 => "unproved", 3 => "ok")
-      result = measure(banned(rounds); backoff = BACKOFF)
+      result = measure(banned(rounds))
       @test result.status == status
       @test only(result.passes).rounds == rounds
       @test isnothing(result.trial) == (status != "ok")

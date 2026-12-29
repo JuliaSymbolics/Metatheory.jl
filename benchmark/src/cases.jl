@@ -4,12 +4,15 @@ include("../../examples/calculational_logic_theory.jl")
 include("../../examples/while_superinterpreter_theory.jl")
 
 """
-    Case(id, theory, input; expected, rounds, normalize = identity)
+    Case(id, theory, input; expected, rounds, backoff, normalize = identity)
 
 A problem for every engine. `expected = true` asks for a proof that `input` equals `true`. Any other `expected`
 is compared with the smallest term found, after `normalize`.
 
 `rounds` holds the round limit of each pass. A proof that fails starts another pass from its smallest term.
+
+`backoff` says when to ban a rule and for how long. The default is that of egg, but a proof gets the higher
+`match_limit` of `examples/prove.jl`.
 """
 struct Case
   id::String
@@ -17,16 +20,24 @@ struct Case
   input::Any
   expected::Any
   rounds::Vector{Int}
+  backoff::@NamedTuple{match_limit::Int, ban_length::Int}
   normalize::Function
 
-  function Case(id, theory, input; expected, rounds, normalize = identity)
+  function Case(
+    id,
+    theory,
+    input;
+    expected,
+    rounds,
+    backoff = (match_limit = expected === true ? 6_000 : 1_000, ban_length = 5),
+    normalize = identity,
+  )
     !isempty(rounds) && all(n -> n isa Int && n > 0, rounds) || throw(ArgumentError("$id needs positive round limits"))
-    new(id, theory, input, expected, rounds, normalize)
+    new(id, theory, input, expected, rounds, backoff, normalize)
   end
 end
 
 isproof(case::Case) = case.expected === true
-backoff(case::Case) = (; match_limit = isproof(case) ? 6_000 : 1_000, ban_length = 5)
 const NODE_LIMIT = 20_000
 
 const IMPLICATION = :(((p ⟹ q) && (r ⟹ s) && (p || r)) ⟹ (q || s))
