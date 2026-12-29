@@ -701,6 +701,15 @@ function all_have_literal(test::F, g::EGraph, n::VecExpr, children::UnitRange{In
   true
 end
 
+"Is the constant `constant_id` a literal of e-class `id`? The e-graph must be rebuilt."
+function has_literal(g::EGraph, id::Id, constant_id::Id)::Bool
+  for node in canonical_class(g, id).nodes
+    iszero(v_signature(node)) || break
+    v_head(node) === constant_id && return true
+  end
+  false
+end
+
 "The e-classes `n[i]`, for `i` in `children`, as a dynamic rule receives the binding of a segment variable."
 segment_classes(g::EGraph{E,A}, n::VecExpr, children::UnitRange{Int}) where {E,A} =
   EClass{A}[canonical_class(g, n[i]) for i in children]

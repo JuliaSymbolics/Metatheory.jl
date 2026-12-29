@@ -69,8 +69,9 @@ end
 Throw an [`UnsupportedRuleError`](@ref) if e-graphs cannot use `rule`, which
 works in classical rewriting:
 
-- A term of the rule has a pattern variable as its operation, as in
-  `(~f)(~x)`: e-graphs keep the operation of a term as a constant.
+- A pattern variable that is the operation of a term, as `~f` in `(~f)(~x)`,
+  has a predicate function: it is bound to a constant, and predicate functions
+  are called with e-classes. It can have a type.
 - Its right-hand side is a segment variable, which builds a sequence of terms,
   not an e-class.
 - A predicate function of a pattern variable that `g` matches has no method
@@ -94,6 +95,14 @@ function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched
     matched || return
     predicate = p.predicate
     (predicate === alwaystrue || predicate isa Base.Fix2{typeof(isa)}) && return
+    p.is_operation && throw(
+      UnsupportedRuleError(
+        rule,
+        "pattern variable `$(p.name)` is the operation of a term, and has the predicate function \
+         `$(Patterns.predicate_name(predicate))`: the operation of a term is a constant in e-graphs, which call \
+         a predicate function with an e-class. Write a type, or check the operation in a dynamic rule (`=>`).",
+      ),
+    )
     eclass_type, eclass_name = p.type === PAT_SEGMENT ? (Vector{EClass{A}}, "Vector{EClass}") : (EClass{A}, "EClass")
     for f in Patterns.predicate_functions(predicate)
       hasmethod(f, Tuple{typeof(g),eclass_type}) && continue
@@ -107,7 +116,7 @@ function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched
       )
     end
   elseif p.type === PAT_EXPR
-    p.head isa Pat && throw(UnsupportedRuleError(rule, variable_operation_message(p)))
+    p.head isa Pat && check_egraph_pattern(g, rule, p.head, matched)
     for child in p.children
       check_egraph_pattern(g, rule, child, matched)
     end
@@ -126,6 +135,7 @@ function cached_ids(g::EGraph, p::Pat, ws::Workspace)::Vector{Id}
     id = lookup_pat(g, p, ws)
     id > 0 ? Id[id] : UNDEF_ID_VEC
   elseif p.head isa Pat
+    # Most e-classes have a term: there is no index of the e-classes by number of children
     sorted_class_ids(g)
   elseif p.has_segment_children
     # EXPENSIVE: O(eclasses) scan — segment patterns match any arity so
@@ -351,13 +361,24 @@ function eqsat_search!(
   return n_matches
 end
 
+# The operation that a pattern variable is bound to can have any type. These two
+# functions are called by dynamic dispatch, only for the terms of a rule that
+# have such a variable: the rest of `instantiate_enode!` has no dispatch.
+
+"The id of the constant that the signature of an e-node with operation `op` is made from, as in [`addexpr!`](@ref)."
+add_quoted_constant!(g::EGraph, op)::Id = add_constant!(g, maybe_quote_operation(op))
+
+"The e-class of operation `op` if it is a term, such as `Base.sin`, or `0` if it is a literal."
+add_operation_term!(g::EGraph, op)::Id = isexpr(op) ? addexpr!(g, op) : Id(0)
+
 """
     instantiate_enode!(ws, g, bindings, isliteral_bitvec, p, insert = true)::Id
 
 The e-class of the term obtained from pattern `p` by replacing its variables
 with their `bindings`. The e-nodes of the term that are not in `g` are added to
 `g`. With `insert = false` nothing is added to `g`, and the result is `0` when
-`g` does not have the term.
+`g` does not have the term. The exception is an operation that is a term itself,
+such as `Base.sin`, where its variable is an argument: it is always added.
 """
 function instantiate_enode!(
   ws::Workspace,
@@ -370,6 +391,10 @@ function instantiate_enode!(
   if p.type === PAT_VARIABLE
     # The variable is bound to an e-class, or to a literal by the id of its constant
     v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
+    if p.is_operation
+      id = add_operation_term!(g, get_constant(g, bindings[p.idx]))
+      iszero(id) || return id
+    end
     n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
     return insert ? add!(g, n) : lookup(g, n)
   elseif p.type === PAT_LITERAL
@@ -401,8 +426,16 @@ function instantiate_enode!(
   ar = length(ids) - base
   # The operation and the constant that its signature is made from, for the
   # object that the rule refers to and for the name written in the rule
-  object = (ws.constants[p.head_slot], ws.constants[p.signature_slot])
-  name = (ws.constants[p.name_slot], ws.constants[p.name_slot])
+  patvar = p.head
+  if patvar isa Pat
+    # The operation is the constant that the variable is bound to, as it is:
+    # another function can have the same name
+    constant_id = bindings[patvar.idx]
+    object = name = (constant_id, add_quoted_constant!(g, get_constant(g, constant_id)))
+  else
+    object = (ws.constants[p.head_slot], ws.constants[p.signature_slot])
+    name = (ws.constants[p.name_slot], ws.constants[p.name_slot])
+  end
   # In e-graphs of `Expr`, the operation of a call is the name of the function
   ((op_id, signature_id), other) = needs_operation_quoting(g) ? (name, object) : (object, name)
   n = scratch_node!(ws, pattern_flags(p), v_make_signature(signature_id, ar), op_id, ar)

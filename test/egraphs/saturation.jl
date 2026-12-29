@@ -169,11 +169,13 @@ end
   @test all(==(expected), sizes)
 end
 
+_any_operation(op) = true
+_any_operation(g, eclass) = true
+
 @testset "Rules that e-graphs cannot use are rejected before the e-graph changes" begin
-  # They work in classical rewriting, not in e-graphs. Without the check, the
-  # first one only fails once the first rule has added f(k(a)), and the second
-  # one when it is applied.
-  for r in ((@rule f((~op)(~x)) --> ~x), (@rule h(~x, ~op) --> (~op)(~x)))
+  # They work in classical rewriting, not in e-graphs. An operation is a
+  # constant: there is no e-class to call the predicate function with.
+  for r in ((@rule f((~op::_any_operation)(~x)) --> ~x), (@rule h(~x, ~op::_any_operation) --> (~op)(~x)))
     g = EGraph(:(h(a, b)))
     n_ids, n_classes = length(g.uf), length(g.classes)
     @test_throws UnsupportedRuleError saturate!(g, [@rule(h(~x, ~y) --> f(k(~x))), r])

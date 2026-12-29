@@ -8,8 +8,8 @@
 using Test, Metatheory, Aqua, JET, AllocCheck
 using Metatheory: Workspace
 using Metatheory.EGraphs:
-  Bindings, ClassNodes, ENodeMemory, Extractor, Hashcons, UnionFind, add!, apply_rule!, bind_theory!, find_costs!,
-  first_with_signature, lookup_ground_terms!, probe
+  Bindings, ClassNodes, ENodeMemory, Extractor, Hashcons, UnionFind, add!, add_operation_term!, add_quoted_constant!,
+  apply_rule!, bind_theory!, find_costs!, first_with_signature, lookup_ground_terms!, probe
 
 @testset "Aqua" begin
   Aqua.test_all(Metatheory)
@@ -29,7 +29,13 @@ saturate!(g, theory, SaturationParams(timeout = 6, timer = false))
 const G = typeof(g)
 
 @testset "No runtime dispatch in e-graph operations" begin
-  test_opt(f, types) = JET.test_opt(f, types; target_modules = (Metatheory,))
+  # The type of an operation bound to a pattern variable, as `~f` in `(~f)(~x)`,
+  # is not known. These functions are only called for such variables: neither the
+  # calls to them nor what they call are checked.
+  on_operation = (add_operation_term!, add_quoted_constant!)
+  function_filter(@nospecialize(f)) = !(f in on_operation)
+  ignored_modules = map(JET.AnyFrameMethod, on_operation)
+  test_opt(f, types) = JET.test_opt(f, types; target_modules = (Metatheory,), ignored_modules, function_filter)
 
   test_opt(find, (G, Id))
   test_opt(union!, (G, Id, Id))
