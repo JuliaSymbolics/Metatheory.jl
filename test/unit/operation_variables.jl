@@ -1,11 +1,21 @@
-using Metatheory, Test, TermInterface
+using Metatheory, Test
+
+include("../call_term.jl")
 
 # https://github.com/JuliaSymbolics/Metatheory.jl/issues/331
 # A pattern variable as the operation of a term, as in `(~f)(~x)`.
 
-"`rule` rewrites `term` to `expected`, or does not match it if `expected` is `nothing`."
+"The calls of `term` as `CallTerm`s."
+call_term(term) = term
+call_term(ex::Expr) = Meta.isexpr(ex, :call) ? call(ex.args[1], map(call_term, ex.args[2:end])...) : ex
+
+"""
+`rule` rewrites `term` to `expected`, or does not match it if `expected` is
+`nothing`, and does the same with terms that are not `Expr`.
+"""
 function test_rewrite(rule, term, expected)
   @test rule(term) == expected
+  @test rule(call_term(term)) == call_term(expected)
 end
 
 @testset "Building a term from the operation" begin
@@ -23,6 +33,7 @@ end
   test_rewrite(@rule((~f)(~x) --> apply(~f, ~x)), :(Base.sin(1)), :(apply(Base.sin, 1)))
   test_rewrite(inv(@rule(apply(~f, ~x) --> (~f)(~x))), :(sin(a)), :(apply(sin, a)))
   test_rewrite(@rule((~f)() --> k(~f)), :(foo()), :(k(foo)))
+  @test @rule((~f)(~x) => (f, x))(:(sin(1))) == (:sin, 1)
 end
 
 @testset "Matching only calls" begin
@@ -60,6 +71,15 @@ end
   test_rewrite(@rule((~f::Symbol)(~x) --> h(~x)), :(sin(1)), :(h(1)))
   test_rewrite(@rule((~f::Function)(~x) --> h(~x)), :(sin(1)), nothing)
   test_rewrite(@rule((~f::Function)(~x) --> h(~x)), Expr(:call, sin, 1), :(h(1)))
+end
+
+is_trigonometric(op) = op in (:sin, :cos)
+
+@testset "Predicate functions" begin
+  test_rewrite(@rule((~f::is_trigonometric)(~x) --> h(~x)), :(sin(1)), :(h(1)))
+  test_rewrite(@rule((~f::is_trigonometric)(~x) --> h(~x)), :(exp(1)), nothing)
+  test_rewrite(@rule(apply(~f::is_trigonometric, ~x) --> (~f)(~x)), :(apply(sin, a)), :(sin(a)))
+  test_rewrite(@rule(apply(~f::is_trigonometric, ~x) --> (~f)(~x)), :(apply(exp, a)), nothing)
 end
 
 @testset "A segment variable is not an operation" begin

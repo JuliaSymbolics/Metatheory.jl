@@ -1,19 +1,6 @@
-using Metatheory, Test, TermInterface
+using Metatheory, Test
 
-"A term whose operation is a Julia object, not a name"
-struct CallTerm
-  op::Any
-  args::Vector{Any}
-end
-call(op, args...) = CallTerm(op, collect(Any, args))
-Base.:(==)(a::CallTerm, b::CallTerm) = isequal(a.op, b.op) && a.args == b.args
-TermInterface.isexpr(::CallTerm) = true
-TermInterface.iscall(::CallTerm) = true
-TermInterface.head(t::CallTerm) = t.op
-TermInterface.operation(t::CallTerm) = t.op
-TermInterface.children(t::CallTerm) = t.args
-TermInterface.arguments(t::CallTerm) = t.args
-TermInterface.maketerm(::Type{CallTerm}, op, args, metadata) = CallTerm(op, collect(Any, args))
+include("../call_term.jl")
 
 module OtherModule
 sin(x) = x
@@ -132,6 +119,7 @@ matches_nothing(rule, term) = length(saturated(rule, term).memo) == length(EGrap
   @test rewrites(@rule((~f)((~h)(~x)) --> (~h)((~f)(~x))), :(sin(cos(1))), :(cos(sin(1))))
   @test rewrites(@rule((~f)() --> k(~f)), :(foo()), :(k(foo)))
   @test rewrites(@rule((~f)(~~xs) --> k(~f, ~~xs)), :(foo(a, b)), :(k(foo, a, b)))
+  @test rewrites(@rule((~f)(~~xs) --> (~f)(~~xs, 0)), :(foo(a, b)), :(foo(a, b, 0)))
   @test rewrites(@rule(g(~~ys, (~h)(~x)) --> (~h)(~~ys)), :(g(b, c, sin(1))), :(sin(b, c)))
   # The operation is a term
   @test rewrites(@rule((~f)(~x) --> (~f)(~x, ~x)), :(Base.sin(1)), :(Base.sin(1, 1)))
