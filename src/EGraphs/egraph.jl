@@ -980,7 +980,8 @@ function lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
   ar = length(p.children)
   head_id = constants[p.head_slot]
   name_id = constants[p.name_slot]
-  n = scratch_node!(ws, pattern_flags(p), v_make_signature(constants[p.signature_slot], ar), head_id, ar)
+  # The operations of a ground term have one signature
+  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), head_id, ar)
   for i in 1:ar
     @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
   end
@@ -990,7 +991,6 @@ function lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
   id = lookup(g, n)
   if iszero(id) && head_id != name_id
     v_set_head!(n, name_id)
-    v_set_signature!(n, v_make_signature(name_id, ar))
     id = lookup(g, n)
   end
   id

@@ -213,14 +213,15 @@ end
 
 # ==============================================================
 # Ground Terms
-# A ground term has no pattern variables: it can only match the e-class that represents it.
+# A ground term has no pattern variables, and is looked up once: it can only match the e-class that represents it.
 # ==============================================================
 
 """
     foreach_ground_term(f, p::Pat)
 
-Call `f` on the ground terms of pattern `p`: its largest subterms without
-pattern variables. The e-matcher of `p` expects their e-classes in this order.
+Call `f` on the ground terms of pattern `p`: its largest subterms that are
+looked up instead of matched (see `isground` in `Pat`). The e-matcher of `p`
+expects their e-classes in this order.
 """
 function foreach_ground_term(f::F, p::Pat) where {F}
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
@@ -386,16 +387,17 @@ How a bind instruction finds the e-nodes of an e-class with the operation of
 `p` and `arity` children, or at least `arity` if not `exact`:
 
 - `first` sets the index of the first e-node to try when the instruction is
-  entered after it tried every e-node;
+  entered after it tried every e-node, and skips the e-nodes that cannot match;
 - `in_range` is false for e-node `n` when neither it nor the next ones can match;
 - `test` is true if e-node `n` has the operation of `p`, and `arity` children if `exact`;
 - `bind` binds the operation of `p` to the operation of e-node `n`, if it is a
   pattern variable that is not bound yet.
 
 The e-nodes of an e-class are sorted by signature: those with the operation of
-`p` are next to each other. Every e-node is tried when the operation of `p` is a
-pattern variable, or has two signatures, for its name in the rule and for the
-name of the object (see `signature_slot` in `Pat`).
+`p` are next to each other. They are in two places when the operation has two
+signatures, for its name in the rule and for the name of the object (see
+`signature_slot` in `Pat`): each place is found with a binary search. Every
+e-node is tried when the operation of `p` is a pattern variable.
 """
 function operation_exprs(state::EMatchCompilerState, addr::Int, p::Pat, arity::Int, exact::Bool)
   if p.head isa Pat
@@ -408,12 +410,25 @@ function operation_exprs(state::EMatchCompilerState, addr::Int, p::Pat, arity::I
   name_id = constant_sym!(state, p.name_slot)
   test = :(v_head(n) === $head_id || v_head(n) === $name_id)
 
+  enode_idx = Symbol(:enode_idx, addr)
+
   if p.signature_slot != p.name_slot
-    exact && (test = :(v_arity(n) === $arity && $test))
-    return (; first = nothing, in_range = true, test, bind = nothing)
+    signature_id = constant_sym!(state, p.signature_slot)
+    max_arity = exact ? arity : VECEXPR_MAX_ARITY
+    first = quote
+      (low_op, high_op) = minmax($name_id, $signature_id)
+      high_signature = v_make_signature(high_op, $arity)
+      $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, v_make_signature(low_op, $arity)))
+      # After the e-nodes with the lower signature, go to those with the higher one
+      if $enode_idx <= length(nodes) &&
+         v_make_signature(low_op, $max_arity) < v_signature(@inbounds nodes[$enode_idx]) < high_signature
+        $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, high_signature)
+      end
+    end
+    in_range = :(v_signature(n) <= v_make_signature(high_op, $max_arity))
+    return (; first, in_range, test, bind = nothing)
   end
 
-  enode_idx = Symbol(:enode_idx, addr)
   first = quote
     signature = v_make_signature($name_id, $arity)
     $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))

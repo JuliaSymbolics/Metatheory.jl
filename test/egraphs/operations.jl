@@ -55,10 +55,40 @@ isseen(g, term = nothing) = in_same_class(g, isnothing(term) ? g.root : addexpr!
 end
 
 @testset "Both spellings of an operation are matched in one e-graph" begin
-  terms = (Expr(:call, sin, 1), :(Base.sin(2)))
-  for rule in (@rule(Base.sin(~x) --> :seen), @rule(Base.sin(~~x) --> :seen))
+  terms = (Expr(:call, sin, 1), :(Base.sin(1)))
+  for rule in (@rule(Base.sin(~x) --> :seen), @rule(Base.sin(~~x) --> :seen), @rule(Base.sin(1) --> :seen))
     g = saturated(rule, Expr(:call, :k, terms...))
     @test all(term -> isseen(g, term), terms)
+  end
+
+  # The term without pattern variables is a part of the pattern
+  nested = map(term -> :(h($term, 2)), terms)
+  for rule in (
+    @rule(h(Base.sin(1), 2) --> :seen),
+    @rule(h(Base.sin(1), ~x) --> :seen),
+    @rule(h(Base.sin(1), ~~xs) --> :seen),
+  )
+    g = saturated(rule, Expr(:call, :k, nested...))
+    @test all(term -> isseen(g, term), nested)
+  end
+end
+
+@testset "Both spellings of an operation are matched in one e-class" begin
+  terms = [
+    Expr(:call, sin, 1), :(before(1)), :(Base.sin(1)), :(between(1)), Expr(:call, sin, 1, 2), :(Base.sin(1, 2)),
+    :(Base.sin()), :a, :(after(1, 2)), Expr(:call, OtherModule.sin, 1),
+  ]
+  # The e-nodes of an e-class are sorted by the order in which the operations were added
+  for order in (terms, reverse(terms)), shift in eachindex(terms)
+    g = EGraph(:start)
+    foreach(term -> union!(g, g.root, addexpr!(g, term)), circshift(order, shift))
+    n_matches(rule) = EGraphs.ematch(g, rule, g.root)
+    @test n_matches(@rule(Base.sin(~x) --> ~x)) == 2
+    @test n_matches(@rule(Base.sin(1) --> 1)) == 2
+    @test n_matches(@rule(Base.sin(~x, ~y) --> ~x)) == 2
+    @test n_matches(@rule(Base.sin(~x, ~y, ~z) --> ~x)) == 0
+    @test n_matches(@rule(Base.sin(~~xs) --> k(~~xs))) == 5
+    @test n_matches(@rule(Base.sin(~x, ~~xs) --> ~x)) == 4
   end
 end
 

@@ -29,6 +29,13 @@ of tasks at the same time.
 """
 mutable struct Pat
   type::PatternType
+  """
+  Is this a term without pattern variables that an e-graph is asked for once,
+  with one signature for each of its operations? `Base.sin(1)` is not: its
+  operation has two signatures (see `signature_slot`), and an e-graph can have
+  a term for each of them, in different e-classes. It is matched like
+  `Base.sin(~x)`.
+  """
   isground::Bool
   "true if any immediate child is PAT_SEGMENT (cached for hot-path instantiation check)"
   has_segment_children::Bool
@@ -75,8 +82,8 @@ pat_var(type::PatternType, var::Symbol) = pat_var(type, var, -1)
 
 function pat_expr(iscall::Bool, op, qop, args::Vector{Pat})
   has_segs = any(x -> x.type === PAT_SEGMENT, args)
-  # A term whose operation is a pattern variable is not ground
-  isground = !(op isa Pat) && all(x -> x.isground, args)
+  has_one_signature = !(op isa Pat) && same_constant(maybe_quote_operation(op), qop)
+  isground = has_one_signature && all(x -> x.isground, args)
   Pat(PAT_EXPR, isground, has_segs, iscall, -1, alwaystrue, op, qop, args, 0, 0, 0, false)
 end
 
