@@ -18,6 +18,8 @@ const SORT: &str = "T";
 struct LogBackoff {
     initial: Backoff,
     rules: BTreeMap<String, (Backoff, usize)>,
+    /// `can_stop` cut a ban short, so a rule may fire without a new search.
+    stale: bool,
 }
 
 impl Scheduler for LogBackoff {
@@ -47,10 +49,13 @@ impl Scheduler for LogBackoff {
     }
 
     fn can_stop(&mut self, _: &[&str], _: &str) -> bool {
+        // A rule that fired without a new search has not seen the whole graph. Run one more round.
+        let stale = std::mem::take(&mut self.stale);
         // Like MT and egg, skip idle rounds rather than reporting saturation.
         let Some(skip) = self.rules.values().map(|s| s.1).filter(|&n| n > 0).min() else {
-            return true;
+            return !stale;
         };
+        self.stale = true;
         for (_, remaining) in self.rules.values_mut() {
             *remaining = remaining.saturating_sub(skip);
         }
@@ -121,6 +126,7 @@ impl Egglog {
         let scheduler = graph.add_scheduler(Box::new(LogBackoff {
             initial: self.backoff,
             rules: BTreeMap::new(),
+            stale: false,
         }));
         graph.step_rules_with_scheduler(scheduler, "")?;
         Ok((graph, scheduler))

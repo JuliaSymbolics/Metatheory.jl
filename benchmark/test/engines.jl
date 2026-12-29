@@ -5,6 +5,17 @@ const BACKOFF = (match_limit = 1, ban_length = 5)
 # Four matches exceed the limits 1 and 2. Idle bans are skipped, so the rule fires in round 3.
 banned(rounds) = fixture(negation, :(!(!(!(!p)))); rounds = [rounds], backoff = BACKOFF)
 
+# The first rule is banned while it matches `f(1)` and `f(2)`, which the next two rules rewrite anyway.
+# The goal needs `f(3)`, which appears during the ban: the first rule must search again to find it.
+hidden = @theory x y begin
+  f(x) --> g(x)
+  f(1) --> g(1)
+  f(2) --> g(2)
+  start(x) --> f(x)
+  h(x, y, g(3)) --> true
+end
+cut_short = fixture(hidden, :(h(f(1), f(2), start(3))); rounds = [5], backoff = BACKOFF)
+
 # Round 1 removes a wrapper. The second pass proves the goal only if the restart keeps the children in order.
 ternary = @theory x y z begin
   outer(inner(x, y, z)) --> ordered(x, y, z)
@@ -19,7 +30,7 @@ restarts = [
   fixture(wide, :(outer(nine(1, 2, 3, 4, 5, 6, 7, 8, 9))); rounds = [1, 1]) => :(wide9(1, 2, 3, 4, 5, 6, 7, 8, 9)),
 ]
 
-programs = R.Program.([banned(2); banned(3); first.(restarts); B.CASES])
+programs = R.Program.([banned(2); banned(3); cut_short; first.(restarts); B.CASES])
 R.with_rust(programs) do rc
   @testset "$engine" for engine in B.ENGINES
     measure(case) =
@@ -41,6 +52,7 @@ R.with_rust(programs) do rc
       @test only(result.passes).rounds == rounds
       @test isnothing(result.trial) == (status != "ok")
     end
+    @test measure(cut_short).status == "ok"
 
     for (case, expected) in restarts
       result = measure(case)
