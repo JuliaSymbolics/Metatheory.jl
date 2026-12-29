@@ -611,6 +611,33 @@ function addexpr!(g::EGraph, se)::Id
 end
 
 """
+    lookup_expr(g::EGraph, se)::Id
+
+The id of the e-class of `g` that has the term `se`, or `0` if there is none.
+It is the e-class that [`addexpr!`](@ref) returns, but nothing is added to `g`.
+"""
+function lookup_expr(g::EGraph, se)::Id
+  se isa EClass && return find(g, se)
+  e = preprocess(se)
+  # A constant that `g` does not have gets the id 0, which no e-node has
+  isexpr(e) || return lookup(g, v_new_literal(constant_id(g, e)))
+
+  args = iscall(e) ? arguments(e) : children(e)
+  h = iscall(e) ? operation(e) : head(e)
+  n = v_new(length(args))
+  v_set_flag!(n, VECEXPR_FLAG_ISTREE)
+  iscall(e) && v_set_flag!(n, VECEXPR_FLAG_ISCALL)
+  v_set_signature!(n, v_make_signature(constant_id(g, maybe_quote_operation(h)), length(args)))
+  v_set_head!(n, constant_id(g, h))
+  for (i, arg) in enumerate(args)
+    id = lookup_expr(g, arg)
+    iszero(id) && return id
+    n[VECEXPR_META_LENGTH + i] = id
+  end
+  lookup(g, n)
+end
+
+"""
 Given an [`EGraph`](@ref) and two e-class ids, merge the two corresponding e-classes.
 
 This includes merging the analysis data of the e-classes.

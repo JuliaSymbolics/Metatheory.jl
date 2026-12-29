@@ -365,11 +365,24 @@ end
 # functions are called by dynamic dispatch, only for the terms of a rule that
 # have such a variable: the rest of `instantiate_enode!` has no dispatch.
 
-"The id of the constant that the signature of an e-node with operation `op` is made from, as in [`addexpr!`](@ref)."
-add_quoted_constant!(g::EGraph, op)::Id = add_constant!(g, maybe_quote_operation(op))
+"""
+The id of the constant that the signature of an e-node with operation `op` is
+made from, as in [`addexpr!`](@ref). With `insert = false`, it is `0` when `g`
+does not have the constant.
+"""
+function quoted_constant!(g::EGraph, op, insert::Bool)::Id
+  quoted_op = maybe_quote_operation(op)
+  insert ? add_constant!(g, quoted_op) : constant_id(g, quoted_op)
+end
 
-"The e-class of operation `op` if it is a term, such as `Base.sin`, or `0` if it is a literal."
-add_operation_term!(g::EGraph, op)::Id = isexpr(op) ? addexpr!(g, op) : Id(0)
+"""
+The e-class of operation `op` if it is a term, such as `Base.sin`, or `0` if it
+is a literal. With `insert = false`, it is also `0` when `g` does not have the term.
+"""
+function operation_term!(g::EGraph, op, insert::Bool)::Id
+  isexpr(op) || return Id(0)
+  insert ? addexpr!(g, op) : lookup_expr(g, op)
+end
 
 """
     instantiate_enode!(ws, g, bindings, isliteral_bitvec, p, insert = true)::Id
@@ -377,8 +390,7 @@ add_operation_term!(g::EGraph, op)::Id = isexpr(op) ? addexpr!(g, op) : Id(0)
 The e-class of the term obtained from pattern `p` by replacing its variables
 with their `bindings`. The e-nodes of the term that are not in `g` are added to
 `g`. With `insert = false` nothing is added to `g`, and the result is `0` when
-`g` does not have the term. The exception is an operation that is a term itself,
-such as `Base.sin`, where its variable is an argument: it is always added.
+`g` does not have the term.
 """
 function instantiate_enode!(
   ws::Workspace,
@@ -392,7 +404,7 @@ function instantiate_enode!(
     # The variable is bound to an e-class, or to a literal by the id of its constant
     v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
     if p.is_operation
-      id = add_operation_term!(g, get_constant(g, bindings[p.idx]))
+      id = operation_term!(g, get_constant(g, bindings[p.idx]), insert)
       iszero(id) || return id
     end
     n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
@@ -431,7 +443,7 @@ function instantiate_enode!(
     # The operation is the constant that the variable is bound to, as it is:
     # another function can have the same name
     constant_id = bindings[patvar.idx]
-    object = name = (constant_id, add_quoted_constant!(g, get_constant(g, constant_id)))
+    object = name = (constant_id, quoted_constant!(g, get_constant(g, constant_id), insert))
   else
     object = (ws.constants[p.head_slot], ws.constants[p.signature_slot])
     name = (ws.constants[p.name_slot], ws.constants[p.name_slot])

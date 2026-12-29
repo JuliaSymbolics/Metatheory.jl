@@ -8,8 +8,8 @@
 using Test, Metatheory, Aqua, JET, AllocCheck
 using Metatheory: Workspace
 using Metatheory.EGraphs:
-  Bindings, ClassNodes, ENodeMemory, Extractor, Hashcons, UnionFind, add!, add_operation_term!, add_quoted_constant!,
-  apply_rule!, bind_theory!, find_costs!, first_with_signature, lookup_ground_terms!, probe
+  Bindings, ClassNodes, ENodeMemory, Extractor, Hashcons, UnionFind, add!, apply_rule!, bind_theory!, find_costs!,
+  first_with_signature, lookup_ground_terms!, operation_term!, probe, quoted_constant!
 
 @testset "Aqua" begin
   Aqua.test_all(Metatheory)
@@ -32,7 +32,7 @@ const G = typeof(g)
   # The type of an operation bound to a pattern variable, as `~f` in `(~f)(~x)`,
   # is not known. These functions are only called for such variables: neither the
   # calls to them nor what they call are checked.
-  on_operation = (add_operation_term!, add_quoted_constant!)
+  on_operation = (operation_term!, quoted_constant!)
   function_filter(@nospecialize(f)) = !(f in on_operation)
   ignored_modules = map(JET.AnyFrameMethod, on_operation)
   test_opt(f, types) = JET.test_opt(f, types; target_modules = (Metatheory,), ignored_modules, function_filter)

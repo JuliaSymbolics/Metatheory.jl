@@ -187,12 +187,18 @@ end
 
 @testset "An operation variable in an anti-rule" begin
   rule = @rule (~f)(~x) != apply(~f, ~x)
-  g = EGraph(:(k(sin(1), apply(sin, 1))))
-  n_enodes = length(g.memo)
-  @test saturate!(g, [rule]).reason === :saturated
-  @test length(g.memo) == n_enodes
-  union!(g, addexpr!(g, :(sin(1))), addexpr!(g, :(apply(sin, 1))))
-  @test saturate!(g, [rule]).reason === :contradiction
+  # `Base.sin` is a term: it is looked up as an argument, not added
+  for op in (:sin, :(Base.sin))
+    for term in (:(k($op(1))), :(k($op(1), $op)), :(k($op(1), apply($op, 1))))
+      g = EGraph(term)
+      n_enodes = length(g.memo)
+      @test saturate!(g, [rule]).reason === :saturated
+      @test length(g.memo) == n_enodes
+    end
+    g = EGraph(:(k($op(1), apply($op, 1))))
+    union!(g, addexpr!(g, :($op(1))), addexpr!(g, :(apply($op, 1))))
+    @test saturate!(g, [rule]).reason === :contradiction
+  end
 end
 
 @testset "An anti-rule finds the other side with either spelling" begin
