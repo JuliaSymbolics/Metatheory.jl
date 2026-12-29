@@ -2,13 +2,12 @@
 
 mod egg;
 mod egglog;
+mod language;
 
-use ::egg::SymbolLang;
-use egg::{Custom, Recipe};
-use egglog::LogCase;
 use rustcall_julia_macros::julia;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::{fmt::Display, hint::black_box};
 
 #[derive(Clone, Copy, Deserialize)]
 struct Backoff {
@@ -16,7 +15,7 @@ struct Backoff {
     ban_length: usize,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Engine {
     EggSym,
@@ -24,12 +23,11 @@ enum Engine {
     Egglog,
 }
 
-/// One job from Julia. egg reads `input`, `goal` and `rules`. egglog reads `declarations` and `seed`.
+/// One case from Julia. egg reads `input`, `goal` and `rules`. egglog reads `declarations` and `seed`.
 #[derive(Deserialize)]
 struct Request {
     engine: Engine,
-    id: String,
-    budgets: Vec<usize>,
+    rounds: Vec<usize>,
     backoff: Backoff,
     node_limit: usize,
     input: String,
@@ -39,64 +37,69 @@ struct Request {
     seed: String,
 }
 
-enum Work {
-    Sym(Recipe<SymbolLang>),
-    Custom(Recipe<Custom>),
-    Log(Box<LogCase>),
+/// What one pass did. Only `diagnostics` writes the answer as text, so the clock never includes it.
+struct Pass<'a> {
+    answer: &'a dyn Display,
+    proved: bool,
+    rounds: usize,
+    stop: &'static str,
 }
 
-impl Work {
-    fn solve(&mut self, trace: Option<&mut Vec<Value>>) -> Result<u64, String> {
-        match self {
-            Self::Sym(recipe) => recipe.solve(trace),
-            Self::Custom(recipe) => recipe.solve(trace),
-            Self::Log(recipe) => recipe.solve(trace),
-        }
+trait Solver {
+    /// Prepare fresh graphs for the next solve, if the engine can.
+    fn stage(&mut self) -> Result<(), String> {
+        Ok(())
     }
+
+    /// Run one pass per round limit, until the goal is proved. Without a goal, run one pass.
+    /// A pass starts from the smallest term of the pass before.
+    fn solve(&mut self, on_pass: &mut dyn FnMut(Pass)) -> Result<(), String>;
 }
 
-/// A parsed job. Every solve starts from fresh graphs and schedulers.
+/// A parsed request. Every solve starts from fresh graphs and schedulers.
 #[julia]
 pub struct Prepared {
-    inner: Work,
+    solver: Box<dyn Solver>,
 }
 
 #[julia]
 impl Prepared {
-    /// Parse a JSON request for the engine it names.
     #[julia]
     pub fn new(request: &str) -> Result<Self, String> {
-        let req: Request = serde_json::from_str(request).map_err(|e| format!("request: {e}"))?;
-        let inner = match req.engine {
-            Engine::EggSym => Recipe::new(&req).map(Work::Sym),
-            Engine::EggCustom => Recipe::new(&req).map(Work::Custom),
-            Engine::Egglog => LogCase::new(&req).map(|log| Work::Log(Box::new(log))),
-        }
-        .map_err(|e| format!("{}: {e}", req.id))?;
-        Ok(Self { inner })
+        let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let solver: Box<dyn Solver> = match request.engine {
+            Engine::EggSym => Box::new(egg::Egg::<::egg::SymbolLang>::new(request)?),
+            Engine::EggCustom => Box::new(egg::Egg::<language::Custom>::new(request)?),
+            Engine::Egglog => Box::new(egglog::Egglog::new(request)?),
+        };
+        Ok(Self { solver })
     }
 
-    /// Prepare fresh egglog graphs for the next solve. egg has nothing to prepare.
     #[julia]
     pub fn stage(&mut self) -> Result<(), String> {
-        match &mut self.inner {
-            Work::Log(log) => log.stage(),
-            _ => Ok(()),
-        }
+        self.solver.stage()
     }
 
-    /// Return twice the cost of the answer, plus one if the goal was proved.
     #[julia]
-    pub fn solve_case(&mut self) -> Result<u64, String> {
-        self.inner.solve(None)
+    pub fn solve_case(&mut self) -> Result<(), String> {
+        self.solver.solve(&mut |pass| {
+            black_box(pass.answer);
+        })
     }
 
-    /// Stage and solve once. Return the result of `solve_case` and a trace of each pass as JSON.
+    /// Stage and solve once. Return what each pass did, as JSON.
     #[julia]
     pub fn diagnostics(&mut self) -> Result<String, String> {
-        self.stage()?;
+        self.solver.stage()?;
         let mut passes = Vec::new();
-        let scalar = self.inner.solve(Some(&mut passes))?;
-        Ok(json!({"scalar": scalar, "passes": passes}).to_string())
+        self.solver.solve(&mut |pass| {
+            passes.push(json!({
+                "answer": pass.answer.to_string(),
+                "proved": pass.proved,
+                "rounds": pass.rounds,
+                "stop": pass.stop,
+            }))
+        })?;
+        Ok(Value::from(passes).to_string())
     }
 }

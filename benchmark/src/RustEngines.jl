@@ -1,102 +1,80 @@
 module RustEngines
 
-using JSON, RustCall
-using ..Benchmarks: Comparison, Job, Operator, checked_trial, measure_mt, portable_cases, problem, request
+using JSON, Metatheory, RustCall
+using FileWatching.Pidfile: mkpidlock
+using ..Benchmarks:
+  CASES, Case, Comparison, ENGINES, NODE_LIMIT, Pass, backoff, directions, isproof, measure, measure_mt, nested
 
-const RUST_ENGINES = ("egg-sym", "egg-custom", "egglog")
-const CRATE = normpath(joinpath(@__DIR__, "..", "rust"))
+include("translate.jl")
 
-function egg_language(jobs)
-  signatures = Dict{String,Int}()
-  for job in jobs
-    for (key, op) in job.constructors
-      op isa Operator && (signatures[key] = op.arity)
-    end
-  end
-  io = IOBuffer()
-  println(io, "::egg::define_language! {\n    pub(super) enum Custom {")
-  for (key, n) in sort!(collect(signatures); by = first)
-    fields = n == 0 ? "" : "([Id; $n])"
-    println(io, "        \"$key\" = $key$fields,")
-  end
-  println(io, "        \"Bt\" = Bt,\n        \"Bf\" = Bf,\n        Leaf(LeafToken),\n    }\n}")
-  String(take!(io))
-end
+const RUST_ENGINES = ENGINES[2:end]
+const CRATE = joinpath(@__DIR__, "..", "rust")
 
-function with_rust(f, language)
-  mktempdir() do dir
+# Reuse Cargo's build directory. Two Julia sessions must not replace each other's grammar mid-build.
+function with_rust(f, programs)
+  build = mkpath(joinpath(CRATE, "target", "bench"))
+  rc = mkpidlock("$build.pid"; stale_age = 300) do
     for path in ("Cargo.toml", "Cargo.lock", "src")
-      cp(joinpath(CRATE, path), joinpath(dir, path))
+      cp(joinpath(CRATE, path), joinpath(build, path); force = true)
     end
-    write(joinpath(dir, "src", "language.rs"), language)
-    lock = joinpath(dir, "Cargo.lock")
-    original = read(lock)
-    rc = RustCall.load_crate_bindings(dir; build_release = true)
-    read(lock) == original || error("RustCall changed Cargo.lock")
-    # The bindings are newer than the caller.
-    Base.invokelatest(f, rc)
+    write(joinpath(build, "src", "language.rs"), egg_language(programs))
+    bindings = RustCall.load_crate_bindings(build)
+    read(joinpath(build, "Cargo.lock")) == read(joinpath(CRATE, "Cargo.lock")) || error("RustCall changed Cargo.lock")
+    bindings
   end
+  # The bindings are newer than the caller.
+  Base.invokelatest(f, rc)
 end
 
-function with_prepared(f, rc, request)
-  prepared = RustCall.unwrap(rc.Prepared(request))
+function measure_rust(rc, program, engine; backoff = backoff(program.case), samples = 101)
+  prepared = RustCall.unwrap(rc.Prepared(request(program, engine; backoff)))
+  function observe()
+    map(JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))) do pass
+      Pass(decode(program.constructors, pass.answer), pass.proved, pass.rounds, pass.stop)
+    end
+  end
+  solve_case = rc.solve_case
+  setup() = RustCall.unwrap(rc.stage(prepared))
   try
-    f(prepared)
+    measure(program.case, () -> RustCall.unwrap(solve_case(prepared)), observe; setup, samples)
   finally
     finalize(prepared)
   end
 end
 
-diagnostics(rc, prepared) = JSON.parse(RustCall.unwrap(rc.diagnostics(prepared)))
-
-function measure_rust(rc, job, engine; samples = 101)
-  with_prepared(rc, request(job, engine)) do prepared
-    solve_case = rc.solve_case
-    setup() = RustCall.unwrap(rc.stage(prepared))
-    solve() = RustCall.unwrap(solve_case(prepared))
-    checked_trial(job, solve, () -> diagnostics(rc, prepared); setup, samples)
-  end
-end
-
 """
     compare(id::AbstractString)
-    compare(theory, input; expected, budgets)
+    compare(theory, input; expected, rounds)
 
-Compare Metatheory with egg and egglog on one problem: a registered case such
-as `"prop_logic/demorgan"`, or your own theory and quoted input.
-
-`expected = true` asks for a proof. Any other `expected` must match the smallest
-term found, including the types of its leaves. `budgets` holds the round limit
-of each pass.
+ Compare Metatheory with egg and egglog on a registered case or on your own theory and quoted input.
+ `expected = true` asks for a proof. Otherwise, `expected` is the smallest term the engines should find.
+ `rounds` gives the round limit for each pass. An unproved goal restarts from the smallest term found.
 
 ```julia
-using Metatheory
 rules = @theory x y z begin
   firstof(x, y, z) --> x
 end
-comparison = compare(rules, :(firstof(a, b, c)); expected = :a, budgets = [2])
+comparison = compare(rules, :(firstof(a, b, c)); expected = :a, rounds = [2])
 comparison["egg-custom"].trial
 ```
 
-Index the comparison with `"MT"`, `"egg-sym"`, `"egg-custom"` or `"egglog"`.
-Each result has a `status`, the `diagnostics` of its untimed solves and a
-BenchmarkTools `trial`. An engine that fails a check has a status other than
-`"ok"` and no trial. Unknown cases, unsupported rules or inputs, and invalid
-budgets throw an `ArgumentError`.
+Index the comparison with `"MT"`, `"egg-sym"`, `"egg-custom"` or `"egglog"`. Each result has a `status`, the
+`passes` of an untimed solve and a BenchmarkTools `trial`, which is `nothing` unless the status is `"ok"`.
 """
 function compare(id::AbstractString)
-  cases = portable_cases()
-  i = findfirst(case -> case.id == id, cases)
-  isnothing(i) && throw(ArgumentError("unknown or native-only benchmark: $id"))
-  compare(Job(cases[i]))
+  i = findfirst(case -> case.id == id, CASES)
+  isnothing(i) && throw(ArgumentError("unknown case $id"))
+  compare(CASES[i])
 end
 
-compare(theory, input; expected, budgets) = compare(Job(problem("local", theory, input; expected, budgets)))
+compare(theory, input; expected, rounds) = compare(Case("local", theory, input; expected, rounds))
 
-function compare(job::Job)
-  with_rust(egg_language([job])) do rc
-    rust = [engine => measure_rust(rc, job, engine) for engine in RUST_ENGINES]
-    Comparison(job.case.id, ["MT" => measure_mt(job); rust])
+function compare(case::Case)
+  program = Program(case)
+  with_rust([program]) do rc
+    results = Dict(engine => measure_rust(rc, program, engine) for engine in RUST_ENGINES)
+    results["MT"] = measure_mt(case)
+    Comparison(case.id, results)
   end
 end
 

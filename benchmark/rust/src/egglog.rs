@@ -1,13 +1,11 @@
+use crate::{Backoff, Pass, Request, Solver};
 use ::egglog::{
     api::RawValues,
     ast::Parser,
     scheduler::{Matches, Scheduler, SchedulerId},
-    EGraph, Error, Read, Term, TermDag, TermId, Value, Write,
+    EGraph, Error, Read, Term, TermDag, TermId, Write,
 };
-use serde_json::{json, Value as Json};
-use std::{collections::BTreeMap, hint::black_box};
-
-use crate::{Backoff, Request};
+use std::{collections::BTreeMap, fmt};
 
 const ROOT: &str = "BenchRoot";
 const GOAL: &str = "Bt";
@@ -60,226 +58,165 @@ impl Scheduler for LogBackoff {
     }
 }
 
-struct Pass {
-    graph: EGraph,
-    scheduler: SchedulerId,
+struct Answer {
+    dag: TermDag,
+    root: TermId,
 }
 
-pub(super) struct LogCase {
+impl fmt::Display for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.dag.to_string(self.root))
+    }
+}
+
+pub(super) struct Egglog {
+    /// The rules and operators, without terms.
     empty: EGraph,
-    seed: (TermDag, TermId),
-    input: String,
-    budgets: Vec<usize>,
-    goal: bool,
+    input: Answer,
+    proof: bool,
+    rounds: Vec<usize>,
     backoff: Backoff,
-    staged: Option<Vec<Pass>>,
+    staged: Vec<(EGraph, SchedulerId)>,
 }
 
-impl LogCase {
-    pub(super) fn new(req: &Request) -> Result<Self, String> {
+impl Egglog {
+    pub(super) fn new(request: Request) -> Result<Self, String> {
         let mut empty = EGraph::new(1);
         empty.set_strict_mode(true);
         empty
-            .parse_and_run_program(None, &req.declarations)
-            .map_err(|e| format!("egglog declarations: {e}"))?;
-        let seed = Parser::default()
-            .get_expr_from_string(None, &req.seed)
-            .map_err(|e| format!("egglog seed: {e}"))?;
+            .parse_and_run_program(None, &request.declarations)
+            .map_err(|e| e.to_string())?;
+        let input = Parser::default()
+            .get_expr_from_string(None, &request.seed)
+            .map_err(|e| e.to_string())?;
         let mut dag = TermDag::default();
-        let root = dag.expr_to_term(&seed);
-
+        let root = dag.expr_to_term(&input);
         Ok(Self {
             empty,
-            seed: (dag, root),
-            input: req.seed.clone(),
-            budgets: req.budgets.clone(),
-            goal: req.goal.is_some(),
-            backoff: req.backoff,
-            staged: None,
+            input: Answer { dag, root },
+            proof: request.goal.is_some(),
+            rounds: request.rounds,
+            backoff: request.backoff,
+            staged: Vec::new(),
         })
     }
 
-    /// Clone the empty graph before installing its scheduler. In egglog 3.0,
-    /// cloning an installed scheduler copies the query callback separately
-    /// from its match buffer. Step once on the empty graph, so that egglog
-    /// prepares its queries outside the clock.
-    fn prepare_pass(&self) -> Result<Pass, String> {
+    /// Clone the empty graph before installing its scheduler: in egglog 3.0, cloning an installed
+    /// scheduler separates its queries from their match buffers. Step once on the empty graph, so
+    /// that egglog prepares its queries outside the clock.
+    fn prepare(&self) -> Result<(EGraph, SchedulerId), Error> {
         let mut graph = self.empty.clone();
         let scheduler = graph.add_scheduler(Box::new(LogBackoff {
             initial: self.backoff,
             rules: BTreeMap::new(),
         }));
-        let report = graph
-            .step_rules_with_scheduler(scheduler, "")
-            .map_err(|e| format!("egglog prime rules: {e}"))?;
-        if report.updated
-            || graph.num_tuples() != 0
-            || report.num_matches_per_rule.values().any(|&n| n != 0)
-        {
-            return Err("priming the empty egglog graph changed it".into());
-        }
-        Ok(Pass { graph, scheduler })
+        graph.step_rules_with_scheduler(scheduler, "")?;
+        Ok((graph, scheduler))
     }
 
-    pub(super) fn stage(&mut self) -> Result<(), String> {
-        let passes = self.budgets.iter().map(|_| self.prepare_pass());
-        self.staged = Some(passes.collect::<Result<_, _>>()?);
-        Ok(())
-    }
-
-    fn read_root(graph: &EGraph, goal: bool) -> Result<(Value, bool), String> {
-        graph.read(|state| {
-            let root = state
-                .lookup(ROOT, RawValues(Vec::new()))
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "egglog BenchRoot is missing".to_string())?;
-            let proved = if goal {
-                let target = state
-                    .eclass_of(GOAL, RawValues(Vec::new()))
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "egglog seeded Bt is missing".to_string())?;
-                root == target
-            } else {
-                false
-            };
-            Ok((root, proved))
-        })
-    }
-
-    /// Insert the terms below `best`, children first, then set `BenchRoot` and add the goal.
-    fn insert(&self, graph: &mut EGraph, dag: &TermDag, best: TermId) -> Result<(), Error> {
+    /// An extracted TermDag may contain other terms. Restart from the answer alone, children first.
+    fn insert(&self, graph: &mut EGraph, term: &Answer) -> Result<(), Error> {
         graph.update(|mut state| {
-            let mut values = vec![None; dag.size()];
-            let mut pending = vec![(best, false)];
-            let missing = || Error::ExtractError("incomplete restart term".into());
+            let mut values = vec![None; term.dag.size()];
+            let mut pending = vec![(term.root, false)];
             while let Some((id, ready)) = pending.pop() {
                 if values[id].is_some() {
                     continue;
                 }
-                let Term::App(name, children) = dag.get(id) else {
-                    return Err(Error::ExtractError(
-                        "restart term is not a constructor".into(),
-                    ));
+                let Term::App(name, children) = term.dag.get(id) else {
+                    return Err(Error::ExtractError("the term is not a constructor".into()));
                 };
-                if ready || children.is_empty() {
-                    let value = match children.as_slice() {
-                        [] => state.add(name, RawValues(Vec::new())),
-                        [a] => state.add(name, (values[*a].ok_or_else(missing)?,)),
-                        [a, b] => state.add(
-                            name,
-                            (
-                                values[*a].ok_or_else(missing)?,
-                                values[*b].ok_or_else(missing)?,
-                            ),
-                        ),
-                        _ => {
-                            let args = children
-                                .iter()
-                                .map(|&id| values[id].ok_or_else(missing))
-                                .collect::<Result<Vec<_>, _>>()?;
-                            state.add(name, RawValues(args))
-                        }
-                    }?;
-                    values[id] = Some(value);
-                } else {
+                if !ready && !children.is_empty() {
                     pending.push((id, true));
                     pending.extend(children.iter().rev().map(|&child| (child, false)));
+                    continue;
                 }
+                let args = children
+                    .iter()
+                    .map(|&child| values[child].unwrap())
+                    .collect();
+                values[id] = Some(state.add(name, RawValues(args))?);
             }
-            state.set(
-                ROOT,
-                RawValues(Vec::new()),
-                values[best].ok_or_else(missing)?,
-            )?;
-            if self.goal {
-                state.add(GOAL, RawValues(Vec::new()))?;
+            state.set(ROOT, RawValues(vec![]), values[term.root].unwrap())?;
+            if self.proof {
+                state.add(GOAL, RawValues(vec![]))?;
             }
             Ok(())
         })
     }
 
-    /// Restart an unproved goal from the smallest term of the pass before.
-    pub(super) fn solve(&mut self, mut trace: Option<&mut Vec<Json>>) -> Result<u64, String> {
-        let staged = self.staged.take().ok_or("egglog solve was not staged")?;
-        let mut previous = None;
-        for (pass, (staged, &cap)) in staged.into_iter().zip(&self.budgets).enumerate() {
-            let Pass {
-                mut graph,
-                scheduler,
-            } = staged;
-            let (dag, best) = previous.as_ref().unwrap_or(&self.seed);
-            self.insert(&mut graph, dag, *best)
-                .map_err(|e| format!("egglog seed pass {}: {e}", pass + 1))?;
-            drop(previous.take());
-            let mut root = self
-                .goal
-                .then(|| Self::read_root(&graph, self.goal))
-                .transpose()?;
-            let initial_proved = root.is_some_and(|(_, proved)| proved);
-            let mut rounds = 0;
-            let mut stop = "initial";
-            if !initial_proved {
-                stop = "iteration_limit";
-                for _ in 0..cap {
-                    let report = graph
-                        .step_rules_with_scheduler(scheduler, "")
-                        .map_err(|e| {
-                            format!("egglog pass {}, round {}: {e}", pass + 1, rounds + 1)
-                        })?;
-                    rounds += 1;
-                    root = self
-                        .goal
-                        .then(|| Self::read_root(&graph, self.goal))
-                        .transpose()?;
-                    if root.is_some_and(|(_, proved)| proved) {
-                        stop = "goal";
-                        break;
-                    }
-                    if report.can_stop {
-                        stop = "fixpoint";
-                        break;
-                    }
-                }
-            }
-            let (root, proved) = match root {
-                Some(state) => state,
-                None => Self::read_root(&graph, self.goal)?,
-            };
-            let sort = graph
-                .get_sort_by_name(SORT)
-                .ok_or("egglog datatype T is missing")?;
-            let (dag, best, cost) = graph
-                .extract_value(sort, root)
-                .map_err(|e| format!("egglog extract pass {}: {e}", pass + 1))?;
-            if let Some(trace) = trace.as_deref_mut() {
-                let seed = if pass == 0 {
-                    &self.input
-                } else {
-                    trace
-                        .last()
-                        .and_then(|p| p["answer"].as_str())
-                        .ok_or("egglog restart trace missing its prior answer")?
-                };
-                trace.push(json!({
-                    "seed": seed,
-                    "initial_proved": initial_proved,
-                    "proved": proved,
-                    "answer": dag.to_string(best),
-                    "cost": cost,
-                    "rounds": rounds,
-                    "stop": stop,
-                    "resource_limit": false,
-                }));
-            }
-            if proved || !self.goal || pass + 1 == self.budgets.len() {
-                black_box((dag, best));
-                return cost
-                    .checked_mul(2)
-                    .map(|cost| cost + u64::from(proved))
-                    .ok_or_else(|| "egglog extract cost overflow".into());
-            }
-            previous = Some((dag, best));
+    fn proved(&self, graph: &EGraph) -> Result<bool, Error> {
+        if !self.proof {
+            return Ok(false);
         }
-        Err("egglog solve has no pass budgets".into())
+        graph.read(|state| {
+            let input = state.lookup(ROOT, RawValues(vec![]))?;
+            Ok(input == state.eclass_of(GOAL, RawValues(vec![]))?)
+        })
+    }
+
+    fn pass(
+        &self,
+        graph: &mut EGraph,
+        scheduler: SchedulerId,
+        limit: usize,
+    ) -> Result<(usize, &'static str), Error> {
+        if self.proved(graph)? {
+            return Ok((0, "goal"));
+        }
+        for rounds in 1..=limit {
+            let report = graph.step_rules_with_scheduler(scheduler, "")?;
+            if self.proved(graph)? {
+                return Ok((rounds, "goal"));
+            }
+            if report.can_stop {
+                return Ok((rounds, "saturated"));
+            }
+        }
+        Ok((limit, "round_limit"))
+    }
+
+    fn run(&mut self, on_pass: &mut dyn FnMut(Pass)) -> Result<(), Error> {
+        let mut restart = None;
+        let staged = std::mem::take(&mut self.staged);
+        for ((mut graph, scheduler), &limit) in staged.into_iter().zip(&self.rounds) {
+            self.insert(&mut graph, restart.as_ref().unwrap_or(&self.input))?;
+            let (rounds, stop) = self.pass(&mut graph, scheduler, limit)?;
+            let sort = graph.get_sort_by_name(SORT).expect("declared");
+            let input = graph
+                .read(|state| state.lookup(ROOT, RawValues(vec![])))?
+                .expect("inserted");
+            let (dag, root, _) = graph.extract_value(sort, input)?;
+            let answer = Answer { dag, root };
+            let proved = stop == "goal";
+            on_pass(Pass {
+                answer: &answer,
+                proved,
+                rounds,
+                stop,
+            });
+            if proved || !self.proof {
+                break;
+            }
+            restart = Some(answer);
+        }
+        Ok(())
+    }
+}
+
+impl Solver for Egglog {
+    fn stage(&mut self) -> Result<(), String> {
+        let staged = self.rounds.iter().map(|_| self.prepare());
+        self.staged = staged
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn solve(&mut self, on_pass: &mut dyn FnMut(Pass)) -> Result<(), String> {
+        if self.staged.is_empty() {
+            return Err("egglog solve was not staged".into());
+        }
+        self.run(on_pass).map_err(|e| e.to_string())
     }
 }

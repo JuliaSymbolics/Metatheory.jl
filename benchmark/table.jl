@@ -6,8 +6,8 @@
 
 include("src/Benchmarks.jl")
 include("src/RustEngines.jl")
-using .Benchmarks: Job, cases, native_suite, passed, portable_cases, time_cell
-using .RustEngines: RUST_ENGINES, egg_language, measure_rust, with_rust
+using .Benchmarks: CASES, native_suite, passed, time_cell
+using .RustEngines: Program, RUST_ENGINES, measure_rust, with_rust
 using BenchmarkTools: leaves, prettytime
 using JSON, Printf, Statistics
 
@@ -18,9 +18,9 @@ const BASE, HEAD = load(BASE_REV), load(HEAD_REV)
 trial(results, path) = foldl((group, key) -> group["data"][key], path; init = results)
 spread(times) = (quantile(times, 0.75) - quantile(times, 0.25)) / median(times)
 
-const JOBS = Job.(portable_cases())
-const ENGINES = with_rust(egg_language(JOBS)) do rc
-  Dict(job.case.id => [measure_rust(rc, job, engine) for engine in RUST_ENGINES] for job in JOBS)
+const PROGRAMS = Program.(CASES)
+const ENGINES = with_rust(PROGRAMS) do rc
+  Dict(p.case.id => [measure_rust(rc, p, engine) for engine in RUST_ENGINES] for p in PROGRAMS)
 end
 
 function table_row(path)
@@ -28,13 +28,18 @@ function table_row(path)
   a, b = Float64.(base["times"]), Float64.(head["times"])
   ratio = median(a) / median(b)
   rust = first(path) == "solve" ? time_cell.(ENGINES[last(path)], median(b)) : fill("", length(RUST_ENGINES))
-  cells = [join(path, '/'); rust; prettytime(median(a)); prettytime(median(b));
-           @sprintf("%.2f ± %.2f", ratio, ratio * hypot(spread(a), spread(b)));
-           @sprintf("%.2f", base["allocs"] / head["allocs"])]
+  cells = [
+    join(path, '/');
+    rust;
+    prettytime(median(a));
+    prettytime(median(b));
+    @sprintf("%.2f ± %.2f", ratio, ratio * hypot(spread(a), spread(b)));
+    @sprintf("%.2f", base["allocs"] / head["allocs"])
+  ]
   "| " * join(cells, " | ") * " |"
 end
 
-paths = [first.(leaves(native_suite(cases()))); [["time_to_load"]]]
+paths = [first.(leaves(native_suite())); [["time_to_load"]]]
 sort!(paths; by = path -> (first(path) != "solve", path))
 header = ["Case"; RUST_ENGINES...; "MT base"; "MT head"; "base/head"; "allocs base/head"]
 body = """
@@ -55,6 +60,6 @@ write(joinpath(DIR, "body.md"), body)
 print(body)
 
 for (id, results) in ENGINES, (engine, result) in zip(RUST_ENGINES, results)
-  passed(result) || @error "$engine failed $id" result.status result.diagnostics
+  passed(result) || @error "$engine failed $id" result.status result.passes
 end
 all(passed, Iterators.flatten(values(ENGINES))) || exit(1)

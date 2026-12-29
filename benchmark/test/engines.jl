@@ -1,12 +1,9 @@
-include("../src/RustEngines.jl")
-const R = RustEngines
-
 negation = @theory x begin
   !x --> true
 end
 # Four matches exceed the limits 1 and 2. Idle bans are skipped, so the rule fires in round 3.
-banned(rounds) = B.Job(fixture(negation, :(!(!(!(!p)))); budgets = [rounds]);
-                       backoff = (match_limit = 1, ban_length = 5))
+banned(rounds) = fixture(negation, :(!(!(!(!p)))); rounds = [rounds])
+const BACKOFF = (match_limit = 1, ban_length = 5)
 
 # Round 1 removes a wrapper. The second pass proves the goal only if the restart keeps the children in order.
 ternary = @theory x y z begin
@@ -18,33 +15,41 @@ wide = @theory a b c d e f g h i begin
   wide9(1, 2, 3, 4, 5, 6, 7, 8, 9) --> true
 end
 restarts = [
-  B.Job(fixture(ternary, :(outer(inner(1, 2, 3))); budgets = [1, 1])) => :(ordered(1, 2, 3)),
-  B.Job(fixture(wide, :(outer(nine(1, 2, 3, 4, 5, 6, 7, 8, 9))); budgets = [1, 1])) =>
-    :(wide9(1, 2, 3, 4, 5, 6, 7, 8, 9)),
+  fixture(ternary, :(outer(inner(1, 2, 3))); rounds = [1, 1]) => :(ordered(1, 2, 3)),
+  fixture(wide, :(outer(nine(1, 2, 3, 4, 5, 6, 7, 8, 9))); rounds = [1, 1]) => :(wide9(1, 2, 3, 4, 5, 6, 7, 8, 9)),
 ]
 
-R.with_rust(R.egg_language([banned(2); banned(3); first.(restarts)])) do rc
-  @testset "bans and restarts: $engine" for engine in ("MT", R.RUST_ENGINES...)
-    measure(job) = engine == "MT" ? B.measure_mt(job; samples = 2) : R.measure_rust(rc, job, engine; samples = 2)
+programs = R.Program.([banned(2); banned(3); first.(restarts); B.CASES])
+R.with_rust(programs) do rc
+  @testset "$engine" for engine in B.ENGINES
+    measure(case; kw...) =
+      engine == "MT" ? B.measure_mt(case; samples = 2, kw...) :
+      R.measure_rust(rc, R.Program(case), engine; samples = 2, kw...)
 
-    for (rounds, status) in (2 => "unproved", 3 => "ok")
-      result = measure(banned(rounds))
-      pass = only(result.diagnostics.before.passes)
-      @test result.status == status
-      @test pass.rounds == rounds
-      @test pass.proved == (status == "ok")
+    @testset "$(case.id)" for case in B.CASES
+      result = measure(case)
+      @test result.status == "ok"
+      @test !B.isproof(case) || last(result.passes).stop == "goal"
     end
 
-    for (job, expected) in restarts
-      result = measure(job)
-      passes = result.diagnostics.before.passes
+    initial = measure(fixture(RewriteRule[], true))
+    @test initial.status == "ok"
+    @test only(initial.passes).rounds == 0
+
+    for (rounds, status) in (2 => "unproved", 3 => "ok")
+      result = measure(banned(rounds); backoff = BACKOFF)
+      @test result.status == status
+      @test only(result.passes).rounds == rounds
+      @test isnothing(result.trial) == (status != "ok")
+    end
+
+    for (case, expected) in restarts
+      result = measure(case)
       @test result.status == "ok"
-      @test length(passes) == 2
-      @test !passes[1].proved
-      @test B.same_term(B.decode(job.constructors, passes[1].answer), expected)
-      @test passes[1].cost == B.tree_cost(expected)
-      @test passes[2].proved
-      @test passes[2].rounds == 1
+      @test length(result.passes) == 2
+      first_pass, second_pass = result.passes
+      @test !first_pass.proved && B.same_term(first_pass.answer, expected)
+      @test second_pass.proved && second_pass.rounds == 1
     end
   end
 end

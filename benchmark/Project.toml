@@ -1,5 +1,6 @@
 [deps]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+FileWatching = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 Metatheory = "e9d8d322-4543-424a-9be4-0cc815abe26c"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
