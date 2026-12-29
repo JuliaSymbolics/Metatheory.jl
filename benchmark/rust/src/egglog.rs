@@ -47,7 +47,7 @@ impl Scheduler for LogBackoff {
     }
 
     fn can_stop(&mut self, _: &[&str], _: &str) -> bool {
-        // Like MT and egg, skip idle rounds rather than declaring a fixpoint.
+        // Like MT and egg, skip idle rounds rather than reporting saturation.
         let Some(skip) = self.rules.values().map(|s| s.1).filter(|&n| n > 0).min() else {
             return true;
         };

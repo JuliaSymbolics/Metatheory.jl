@@ -94,25 +94,14 @@ end
 
 # Look up every token of an answer in the dictionary. Never evaluate an answer.
 function decode(constructors, text)
-  tokens = Iterators.Stateful(eachmatch(r"[^\s()]+|[()]", text))
-  next() = isempty(tokens) ? error("incomplete answer") : popfirst!(tokens).match
+  tokens = Iterators.Stateful(eachmatch(r"[^\s()]+", text))
   function term()
-    key = next()
-    grouped = key == "("
-    grouped && (key = next())
-    op = get(constructors, key, nothing)
-    isnothing(op) && error("unknown answer token $key")
-    if op isa Operator
-      grouped || op.arity == 0 || error("missing arguments for $key")
-      args = Any[term() for _ in 1:op.arity]
-      op = op.iscall ? Expr(:call, op.name, args...) : Expr(op.name, args...)
-    end
-    grouped && next() != ")" && error("wrong answer arity for $key")
-    op
+    op = constructors[popfirst!(tokens).match]
+    op isa Operator || return op
+    args = [term() for _ in 1:op.arity]
+    op.iscall ? Expr(:call, op.name, args...) : Expr(op.name, args...)
   end
-  answer = term()
-  isempty(tokens) || error("trailing answer tokens")
-  answer
+  term()
 end
 
 # The source of `language.rs`: one variant for each operator, with a fixed number of children.

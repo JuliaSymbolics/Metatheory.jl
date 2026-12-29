@@ -46,9 +46,9 @@ end
     compare(id::AbstractString)
     compare(theory, input; expected, rounds)
 
- Compare Metatheory with egg and egglog on a registered case or on your own theory and quoted input.
- `expected = true` asks for a proof. Otherwise, `expected` is the smallest term the engines should find.
- `rounds` gives the round limit for each pass. An unproved goal restarts from the smallest term found.
+Compare Metatheory with egg and egglog on a registered case or on your own theory and quoted input.
+`expected = true` asks for a proof. Otherwise, `expected` is the smallest term the engines should find.
+`rounds` gives the round limit for each pass. An unproved goal restarts from the smallest term found.
 
 ```julia
 rules = @theory x y z begin

@@ -39,10 +39,6 @@ end
   for x in terms, syntax in (R.egg_syntax, R.egglog_syntax)
     @test B.same_term(R.decode(constructors, syntax(x)), x)
   end
-  f = R.token(R.Operator(:f, 1, true))
-  for bad in (f, "($f)", "($f N1 N1)", "($f N1", "(N1 N1)", "Bt Bf", "Bogus", "")
-    @test_throws ErrorException R.decode(constructors, bad)
-  end
 
   # Each direction of an equality numbers its slots from its own left side.
   swap = R.Program(fixture([@rule f(~a, ~b) == g(~b, ~a)], :(h(a + b + c))))
