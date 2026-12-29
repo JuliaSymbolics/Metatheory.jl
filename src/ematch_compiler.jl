@@ -380,30 +380,61 @@ end
 # ==============================================================
 
 """
+    operation_exprs(state, addr, p::Pat, arity::Int, exact::Bool)
+
+How a bind instruction finds the e-nodes of an e-class with the operation of
+`p` and `arity` children, or at least `arity` if not `exact`:
+
+- `first` sets the index of the first e-node to try when the instruction is
+  entered after it tried every e-node;
+- `in_range` is false for e-node `n` when neither it nor the next ones can match;
+- `test` is true if e-node `n` has the operation of `p`, and `arity` children if `exact`.
+
+The e-nodes of an e-class are sorted by signature: those with the operation of
+`p` are next to each other. When the operation of `p` has two signatures, for
+its name in the rule and for the name of the object (see `signature_slot` in
+`Pat`), every e-node is tried.
+"""
+function operation_exprs(state::EMatchCompilerState, addr::Int, p::Pat, arity::Int, exact::Bool)
+  head_id = constant_sym!(state, p.head_slot)
+  name_id = constant_sym!(state, p.name_slot)
+  test = :(v_head(n) === $head_id || v_head(n) === $name_id)
+
+  if p.signature_slot != p.name_slot
+    exact && (test = :(v_arity(n) === $arity && $test))
+    return (; first = nothing, in_range = true, test)
+  end
+
+  enode_idx = Symbol(:enode_idx, addr)
+  first = quote
+    signature = v_make_signature($name_id, $arity)
+    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+  end
+  in_range = exact ? :(v_signature(n) === signature) : :(v_signature_op(v_signature(n)) === $name_id)
+  (; first, in_range, test)
+end
+
+"""
 Bind instruction for a PAT_EXPR: try the e-nodes of the e-class in σ`addr`
 that have the operation and the number of children of the pattern, one for
-each time the instruction is entered. They are next to each other, because the
-e-nodes of an e-class are sorted by signature.
+each time the instruction is entered.
 """
 function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange)
   @assert p.type === PAT_EXPR
-  head_id = constant_sym!(state, p.head_slot)
-  name_id = constant_sym!(state, p.name_slot)
+  op = operation_exprs(state, addr, p, arity(p), true)
   enode_idx = Symbol(:enode_idx, addr)
   quote
     nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
-    signature = v_make_signature($name_id, $(arity(p)))
-    # Entering the instruction after it tried every e-node: find the first one
-    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+    $(op.first)
     if $enode_idx <= length(nodes)
       n = @inbounds nodes[$enode_idx]
-      if v_signature(n) === signature
+      if $(op.in_range)
         $(push_pc_expr())
         $enode_idx += 1
 
         # When this node does not match, backtracking tries the next one.
         v_flags(n) === $(pattern_flags(p)) || @goto backtrack
-        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+        $(op.test) || @goto backtrack
 
         # Node has matched.
         $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
@@ -429,17 +460,13 @@ before can be dropped from the buffer only if no match was produced in the
 meantime: every match produced since refers to it. `seg_offset` is the offset
 of the segment written by this instruction (`typemax(UInt64)` if none) and
 `seg_offset_matches` the number of matches found when it was written.
-
-The e-nodes with the operation of the pattern are next to each other in the
-e-class, by increasing number of children.
 """
 function bind_segment_expr(
   state::EMatchCompilerState,
   addr::Int, p::Pat, fixed_addr_range, seg_offset_sym::Symbol,
   n_prefix::Int, n_suffix::Int, n_min::Int,
 )
-  head_id = constant_sym!(state, p.head_slot)
-  name_id = constant_sym!(state, p.name_slot)
+  op = operation_exprs(state, addr, p, n_min, false)
   seg_matches_sym = Symbol(seg_offset_sym, :_matches)
   enode_idx = Symbol(:enode_idx, addr)
 
@@ -472,21 +499,17 @@ function bind_segment_expr(
     end
 
     nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
-    # Entering the instruction after it tried every e-node: find the first one
-    # with the operation, and enough children
-    if $enode_idx == 1
-      $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, v_make_signature($name_id, $n_min))
-    end
+    $(op.first)
     if $enode_idx <= length(nodes)
       n = @inbounds nodes[$enode_idx]
-      if v_signature_op(v_signature(n)) === $name_id
+      if $(op.in_range)
         $(push_pc_expr())
         $enode_idx += 1
 
         # Check flags, operation, and minimum required arity.
         # When this node does not match, backtracking tries the next one.
         v_flags(n) === $(pattern_flags(p)) || @goto backtrack
-        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+        $(op.test) || @goto backtrack
         v_arity(n) >= $n_min || @goto backtrack
 
         # Assign fixed prefix children

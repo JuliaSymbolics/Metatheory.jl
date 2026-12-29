@@ -131,25 +131,40 @@ function cached_ids(g::EGraph, p::Pat, ws::Workspace)::Vector{Id}
     # EXPENSIVE: O(eclasses) scan — segment patterns match any arity so
     # the arity-indexed classes_by_op cache cannot be used.
     name_id = ws.constants[p.name_slot]
+    signature_id = ws.constants[p.signature_slot]
     flags = pattern_flags(p)
     ids = Id[]
     for (key, eclass) in g.classes
-      # The e-nodes with the same operation are next to each other
-      nodes = eclass.nodes
-      i = first_with_signature(nodes, v_make_signature(name_id, 0))
-      while i <= length(nodes) && v_signature_op(v_signature(nodes[i])) == name_id
-        if v_flags(nodes[i]) == flags
-          push!(ids, key.val)
-          break
-        end
-        i += 1
+      if has_operation(eclass.nodes, name_id, flags) ||
+         (signature_id != name_id && has_operation(eclass.nodes, signature_id, flags))
+        push!(ids, key.val)
       end
     end
     ids
   else
-    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
-    get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)
+    ids = classes_with_signature(g, p, p.name_slot, ws)
+    p.signature_slot == p.name_slot && return ids
+    object_ids = classes_with_signature(g, p, p.signature_slot, ws)
+    isempty(object_ids) && return ids
+    isempty(ids) ? object_ids : sort!(union(ids, object_ids))
   end
+end
+
+"The e-classes with an e-node that has as many children as `p`, and the signature of the constant at position `slot`."
+function classes_with_signature(g::EGraph, p::Pat, slot::Int, ws::Workspace)::Vector{Id}
+  signature = v_make_signature(ws.constants[slot], length(p.children))
+  get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)
+end
+
+"Is there, in `nodes`, an e-node with the given flags whose signature is made from the constant `op_id`?"
+function has_operation(nodes::ClassNodes, op_id::Id, flags::Id)::Bool
+  # The e-nodes with the same operation are next to each other
+  i = first_with_signature(nodes, v_make_signature(op_id, 0))
+  while i <= length(nodes) && v_signature_op(v_signature(nodes[i])) == op_id
+    v_flags(nodes[i]) == flags && return true
+    i += 1
+  end
+  false
 end
 
 """
@@ -163,8 +178,9 @@ about operations that `g` does not have (yet) free.
 function can_match(g::EGraph, p::Pat, ws::Workspace)::Bool
   p.type === PAT_EXPR || return true
   if !(p.head isa Pat) && !p.has_segment_children
-    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
-    isempty(get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)) && return false
+    isempty(classes_with_signature(g, p, p.name_slot, ws)) &&
+      (p.signature_slot == p.name_slot || isempty(classes_with_signature(g, p, p.signature_slot, ws))) &&
+      return false
   end
   for child in p.children
     can_match(g, child, ws) || return false
@@ -383,11 +399,13 @@ function instantiate_enode!(
   end
 
   ar = length(ids) - base
-  head_id = ws.constants[p.head_slot]
-  name_id = ws.constants[p.name_slot]
+  # The operation and the constant that its signature is made from, for the
+  # object that the rule refers to and for the name written in the rule
+  object = (ws.constants[p.head_slot], ws.constants[p.signature_slot])
+  name = (ws.constants[p.name_slot], ws.constants[p.name_slot])
   # In e-graphs of `Expr`, the operation of a call is the name of the function
-  node_head_id = needs_operation_quoting(g) ? name_id : head_id
-  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), node_head_id, ar)
+  ((op_id, signature_id), other) = needs_operation_quoting(g) ? (name, object) : (object, name)
+  n = scratch_node!(ws, pattern_flags(p), v_make_signature(signature_id, ar), op_id, ar)
   for i in 1:ar
     @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
   end
@@ -396,8 +414,9 @@ function instantiate_enode!(
   insert && return add!(g, n)
 
   id = lookup(g, n)
-  if iszero(id) && head_id != name_id
-    v_set_head!(n, node_head_id == name_id ? head_id : name_id)
+  if iszero(id) && object != name
+    v_set_head!(n, other[1])
+    v_set_signature!(n, v_make_signature(other[2], ar))
     id = lookup(g, n)
   end
   id

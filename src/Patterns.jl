@@ -47,13 +47,21 @@ mutable struct Pat
   """
   head_slot::Int
   name_slot::Int
+  """
+  For `PAT_EXPR`: position of the quoted `head`. The signature of an e-node is
+  made from its operation: from the constant at `signature_slot` when the
+  operation is `head`, and from the one at `name_slot` when it is `name`. They
+  differ when the rule does not write the name of the function: `Base.sin`
+  and `÷` are the functions `sin` and `div`.
+  """
+  signature_slot::Int
 end
 
 
-pat_literal(val)::Pat = Pat(PAT_LITERAL, true, false, false, -1, alwaystrue, val, val, Pat[], 0, 0)
+pat_literal(val)::Pat = Pat(PAT_LITERAL, true, false, false, -1, alwaystrue, val, val, Pat[], 0, 0, 0)
 
 pat_var(type::PatternType, var::Symbol, idx::Int, predicate::Function) =
-  Pat(type, false, false, false, idx, predicate, var, var, Pat[], 0, 0)
+  Pat(type, false, false, false, idx, predicate, var, var, Pat[], 0, 0, 0)
 pat_var(type::PatternType, var::Symbol, idx::Int) = pat_var(type, var, idx, alwaystrue)
 pat_var(type::PatternType, var::Symbol) = pat_var(type, var, -1)
 
@@ -62,12 +70,12 @@ function pat_expr(iscall::Bool, op, qop, args::Vector{Pat})
   has_segs = any(x -> x.type === PAT_SEGMENT, args)
   # A term whose operation is a pattern variable is not ground
   isground = !(op isa Pat) && all(x -> x.isground, args)
-  Pat(PAT_EXPR, isground, has_segs, iscall, -1, alwaystrue, op, qop, args, 0, 0)
+  Pat(PAT_EXPR, isground, has_segs, iscall, -1, alwaystrue, op, qop, args, 0, 0, 0)
 end
 
 pat_expr(iscall, op, args::Vector{Pat}) = pat_expr(iscall, op, maybe_quote_operation(op), args)
 
-pat_empty() = Pat(PAT_EXPR, true, false, false, -1, alwaystrue, nothing, nothing, Pat[], 0, 0)
+pat_empty() = Pat(PAT_EXPR, true, false, false, -1, alwaystrue, nothing, nothing, Pat[], 0, 0, 0)
 
 """
 Return `true` if a pattern variable named `name` appears as a segment (PAT_SEGMENT) in `p`.
@@ -143,7 +151,7 @@ Return a copy of `p` in which every pattern variable has its position in
 predicates with `p`.
 """
 function renumbered(p::Pat, pvars::Vector{Symbol})::Pat
-  q = Pat(p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children, p.head_slot, p.name_slot)
+  q = Pat(p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children, p.head_slot, p.name_slot, p.signature_slot)
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
     q.idx = findfirst(==(p.name), pvars)
   elseif p.type === PAT_EXPR && !p.isground
@@ -232,6 +240,7 @@ function index_constants!(p::Pat, constants::Vector{Any})
     else
       p.head_slot = constant_slot!(constants, p.head)
       p.name_slot = constant_slot!(constants, p.name)
+      p.signature_slot = constant_slot!(constants, maybe_quote_operation(p.head))
     end
     for child in p.children
       index_constants!(child, constants)
