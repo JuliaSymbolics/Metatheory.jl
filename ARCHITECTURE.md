@@ -26,3 +26,8 @@ Contains code for the e-graphs rewriting backend. See [egg paper](https://dl.acm
 
 ## `Library.jl`
 Contains utility functions and examples of ready-to-use theories of rules. Macros that generate single rules corresponding to common algebraic properties and macros for generating theories from common algebraic structures.  
+
+# Benchmarks
+
+`benchmark/` compares Metatheory with egg and egglog; see its [README](benchmark/README.md). On a pull request,
+AirspeedVelocity times both revisions of Metatheory and `benchmark/table.jl` adds the Rust engines.

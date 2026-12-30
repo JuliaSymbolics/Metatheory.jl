@@ -28,17 +28,11 @@ pow_t = @theory x y z n m p q begin
   inv(x) == x^(-1)
 end
 
-function customlt(x, y)
-  if typeof(x) == Expr && typeof(y) == Expr
-    string(x) < string(y)
-  elseif typeof(x) == typeof(y)
-    isless(x, y)
-  elseif x isa Symbol && y isa Number
-    false
-  else
-    true
-  end
-end
+# Numbers come first, then symbols, then calls. If two terms could each come before the other,
+# `rewrite` would keep swapping them and never finish.
+sort_key(x::Number) = (1, x)
+sort_key(x::Symbol) = (2, x)
+sort_key(x) = (3, string(x))
 
 # restores n-arity of binarized + and * expressions
 canonical_t = @theory x y xs ys begin
@@ -47,8 +41,8 @@ canonical_t = @theory x y xs ys begin
   (x * (*)(ys...)) --> *(x, ys...)
   ((*)(xs...) * y) --> *(xs..., y)
 
-  (*)(xs...) => Expr(:call, :*, sort!(xs; lt = customlt)...)
-  (+)(xs...) => Expr(:call, :+, sort!(xs; lt = customlt)...)
+  (*)(xs...) => Expr(:call, :*, sort!(xs; by = sort_key)...)
+  (+)(xs...) => Expr(:call, :+, sort!(xs; by = sort_key)...)
 end
 
 
