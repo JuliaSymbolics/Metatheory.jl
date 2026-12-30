@@ -79,6 +79,8 @@ end
   @test status(sum4, :((d + b) + a)) == "ok"
   @test status(sum4, :((a + b) + b)) == "wrong_answer"
   @test status(sum4, :(((a + b) + d) + 0)) == "wrong_answer"
+  # As large as the right answer, so it gets normalized. That must finish.
+  @test status(sum4, :((a * b) + d)) == "wrong_answer"
   @test status(sum4, :((d + b) + a); stop = "node_limit") == "node_limit"
   @test status(fixture(RewriteRule[], :x), :x) == "unproved"
   @test status(fixture(RewriteRule[], :x), 1; proved = true) == "wrong_answer"
