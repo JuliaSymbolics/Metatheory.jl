@@ -5,6 +5,10 @@ on:
     branches:
       - master
     tags: "*"
+# A new push to a pull request cancels its older run. Runs for master and tags always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   test:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }}
