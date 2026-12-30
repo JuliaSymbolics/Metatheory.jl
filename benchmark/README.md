@@ -190,9 +190,11 @@ job isn't allowed to comment.
 
 The rows that start with `solve/` are the cases above, and the rest are for Metatheory alone. `MT base`
 is Metatheory without your change and `MT head` is with it. `base/head` is the first divided by the
-second, so if it's above 1 you made something faster, unless the ± is wide enough to reach 1, in which
-case it may be noise. The numbers next to egg and egglog are relative to `MT head`. The job fails if an
-answer is wrong, but never because something got slower.
+second, so above 1 means your change made it faster. The ± only says how much the samples varied while
+they were being taken. The two revisions are timed one after the other, and that alone can move the
+result by more: a pull request that didn't touch `src/` once got 0.92 ± 0.03. Don't read much into
+anything within 10% of 1. The numbers next to egg and egglog are relative to `MT head`. The job fails if
+an answer is wrong, but never because something got slower.
 
 You can also make the table for any two commits, here `BASE` and `HEAD`:
 

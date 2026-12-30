@@ -23,7 +23,8 @@ enum Engine {
     Egglog,
 }
 
-/// One case from Julia. egg reads `input`, `goal` and `rules`. egglog reads `declarations` and `seed`.
+/// One case from Julia. egg reads `input`, `goal` and `rules`. egglog reads `declarations` and `seed`, and uses
+/// `goal` only to tell whether the case is a proof. It has no limit on nodes, so it ignores `node_limit`.
 #[derive(Deserialize)]
 struct Request {
     engine: Engine,
