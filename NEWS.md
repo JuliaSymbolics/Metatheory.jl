@@ -31,7 +31,7 @@
 - All the e-nodes of an e-graph share one block of memory (`EGraphs.ENodeMemory`) and are found through a hashcons made for them (`EGraphs.Hashcons`): adding an e-node to an e-graph does not allocate an object for it. A `VecExpr` is a window on memory (`data`, `offset`, `len`): an e-node taken from an e-graph is not a copy, `copy` it to keep it as it is while the e-graph changes. `eclass.nodes` is a read-only vector, `eclass.parents` and `g.pending` hold ids of e-nodes, `g.memo` is not a `Dict`, and `EGraphs.add!(g, n)` has no `should_copy` argument.
 - `g.classes` is an `EGraphs.ClassTable`: a dictionary kept in a vector, iterated by increasing e-class id.
 - `rebuild!` only visits the e-classes that changed. It keeps the e-nodes of an e-class sorted by signature, and it is what updates `g.classes_by_op`: an e-graph is no longer `clean` after an e-node is added to it.
-- Rules are searched in a rebuilt e-graph, where e-matchers only look at the e-nodes with the operation of the pattern, do not call `find`, and get the e-classes of the terms without variables from the workspace. `saturate!` and `EGraphs.ematch` rebuild the e-graph when it is not `clean`. A predicate must not merge e-classes.
+- Rules are searched in a rebuilt e-graph, where e-matchers only look at the e-nodes with the operation of the pattern (at every e-node if it is a pattern variable), do not call `find`, and get the e-classes of the ground terms, which are looked up once, from the workspace. `saturate!` and `EGraphs.ematch` rebuild the e-graph when it is not `clean`. A predicate must not merge e-classes.
 - `AutoHashEquals` is no longer a dependency. `GraphViz` and the test dependencies have `[compat]` entries.
 
 # 2.0

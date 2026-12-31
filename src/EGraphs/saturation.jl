@@ -201,9 +201,9 @@ end
 """
     lookup_ground_terms!(ws::Workspace, g::EGraph, p::Pat)::Bool
 
-Find the e-classes of the ground terms of pattern `p`, the terms without
-pattern variables, and leave their ids in `ws.ground_ids` for the e-matcher of
-`p`. Returns `false` if `g` does not have one of them: `p` has no match then.
+Find the e-classes of the ground terms of pattern `p` (see `isground` in `Pat`),
+and leave their ids in `ws.ground_ids` for the e-matcher of `p`. Returns `false`
+if `g` does not have one of them: `p` has no match then.
 
 This is done once before searching `p`, not in every e-class where `p` is
 searched.

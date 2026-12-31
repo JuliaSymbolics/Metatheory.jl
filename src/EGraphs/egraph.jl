@@ -954,10 +954,11 @@ end
 """
     lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
 
-Given a ground pattern, which is a pattern that has no pattern variables, find
-the eclass id in the egraph that represents that ground pattern, or `0` if
-there is none. `ws.constants` holds the ids in `g` of the constants of the rule
-that `p` belongs to.
+Given a ground pattern (see `isground` in `Pat`), find the eclass id in the
+egraph that represents it, or `0` if there is none. A term without pattern
+variables is not ground if its operation has two signatures, as in
+`Base.sin(1)`: it is matched, not looked up. `ws.constants` holds the ids in `g`
+of the constants of the rule that `p` belongs to.
 """
 function lookup_pat(g::EGraph, p::Pat, ws::Workspace)::Id
   constants = ws.constants
