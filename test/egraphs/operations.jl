@@ -126,6 +126,13 @@ matches_nothing(rule, term) = length(saturated(rule, term).memo) == length(EGrap
   @test rewrites(@rule((~f)(~x) --> apply(~f, ~x)), :(Base.sin(1)), :(apply(Base.sin, 1)))
 end
 
+@testset "An operation variable declared without `~`" begin
+  @test rewrites(@rule(f, x, apply(f, x) --> f(x)), :(apply(sin, a)), :(sin(a)))
+  @test rewrites(@rule(f, x, apply(f, x) == f(x)), :(sin(a)), :(apply(sin, a)))
+  @test rewrites(@rule(f, xs, f(xs...) --> k(f, xs...)), :(foo(a, b)), :(k(foo, a, b)))
+  @test matches_nothing(@rule(f::Function, x, f(x) --> h(x)), :(sin(1)))
+end
+
 @testset "An operation variable only matches calls with the same number of arguments" begin
   @test rewrites(@rule((~f)(~x) --> h(~x)), :(sin(1)), :(h(1)))
   @test rewrites(@rule(g((~h)(~x)) --> k(~x)), :(g(sin(1))), :(k(1)))

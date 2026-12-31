@@ -82,6 +82,42 @@ is_trigonometric(op) = op in (:sin, :cos)
   test_rewrite(@rule(apply(~f::is_trigonometric, ~x) --> (~f)(~x)), :(apply(exp, a)), nothing)
 end
 
+@testset "Slots declared without `~`" begin
+  apply_rule = @rule apply(~f, ~x) --> (~f)(~x)
+  for rule in (
+    @rule(f, x, apply(f, x) --> f(x)),
+    (@slots f x @rule apply(f, x) --> f(x)),
+    only(@theory f x begin
+      apply(f, x) --> f(x)
+    end),
+    @rule(f, x, apply(~f, x) --> f(~x)),
+  )
+    @test rule == apply_rule
+    test_rewrite(rule, :(apply(sin, a)), :(sin(a)))
+  end
+
+  test_rewrite(@rule(f, x, g(f(x)) --> k(x)), :(g(sin(1))), :(k(1)))
+  test_rewrite(@rule(f, x, f(f(x)) --> f(x)), :(sin(sin(1))), :(sin(1)))
+  test_rewrite(@rule(f, x, f(f(x)) --> f(x)), :(sin(cos(1))), nothing)
+  @test @rule(f, x, f(x) => (f, x))(:(sin(1))) == (:sin, 1)
+  @test (@slots x y z @rule x(y + z) --> x * y + x * z)(:(k(a + b))) == :(k * a + k * b)
+
+  # The predicate is written where the slot is declared, or on the operation
+  for rule in (@rule(f::Symbol, x, f(x) --> h(x)), @rule(f, x, (f::Symbol)(x) --> h(x)))
+    @test rule == @rule (~f::Symbol)(~x) --> h(~x)
+    test_rewrite(rule, :(sin(1)), :(h(1)))
+    test_rewrite(rule, Expr(:call, sin, 1), nothing)
+  end
+
+  # A name that is not declared is the name of a function
+  test_rewrite(@rule(x, f(x) --> h(x)), :(f(1)), :(h(1)))
+  test_rewrite(@rule(x, f(x) --> h(x)), :(sin(1)), nothing)
+
+  ret = @capture f x :(sin(1)) f(x)
+  @test ret
+  @test (f, x) == (:sin, 1)
+end
+
 @testset "A segment variable is not an operation" begin
   @test_throws InvalidRuleError @macroexpand @rule (~~f)(~x) --> h(~x)
 end

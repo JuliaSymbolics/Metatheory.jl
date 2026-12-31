@@ -125,6 +125,8 @@ Slot variables may be declared directly as the first arguments to those macros:
 @rule x y sin(x + y) => sin(x)*cos(y) + cos(x)*sin(y);
 ```
 
+A declared slot is a variable wherever its name is written, also as the operation of a term: `@rule f x apply(f, x) --> f(x)` is the same rule as `@rule apply(~f, ~x) --> (~f)(~x)`. A slot with the name of a function hides that function in the patterns of the rule.
+
 Predicates can also be attached to slot variables declared at the argument level, using the same `x::p` syntax. This applies the predicate to every occurrence of that variable across all rules in the theory:
 
 ```julia:slots4
