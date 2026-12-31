@@ -69,8 +69,9 @@ end
 Throw an [`UnsupportedRuleError`](@ref) if e-graphs cannot use `rule`, which
 works in classical rewriting:
 
-- A term of the rule has a pattern variable as its operation, as in
-  `(~f)(~x)`: e-graphs keep the operation of a term as a constant.
+- A pattern variable that is the operation of a term, as `~f` in `(~f)(~x)`,
+  has a predicate function: it is bound to a constant, and predicate functions
+  are called with e-classes. It can have a type.
 - Its right-hand side is a segment variable, which builds a sequence of terms,
   not an e-class.
 - A predicate function of a pattern variable that `g` matches has no method
@@ -94,6 +95,14 @@ function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched
     matched || return
     predicate = p.predicate
     (predicate === alwaystrue || predicate isa Base.Fix2{typeof(isa)}) && return
+    p.is_operation && throw(
+      UnsupportedRuleError(
+        rule,
+        "pattern variable `$(p.name)` is the operation of a term, and has the predicate function \
+         `$(Patterns.predicate_name(predicate))`: the operation of a term is a constant in e-graphs, which call \
+         a predicate function with an e-class. Write a type, or check the operation in a dynamic rule (`=>`).",
+      ),
+    )
     eclass_type, eclass_name = p.type === PAT_SEGMENT ? (Vector{EClass{A}}, "Vector{EClass}") : (EClass{A}, "EClass")
     for f in Patterns.predicate_functions(predicate)
       hasmethod(f, Tuple{typeof(g),eclass_type}) && continue
@@ -107,7 +116,7 @@ function check_egraph_pattern(g::EGraph{E,A}, rule::RewriteRule, p::Pat, matched
       )
     end
   elseif p.type === PAT_EXPR
-    p.head isa Pat && throw(UnsupportedRuleError(rule, variable_operation_message(p)))
+    p.head isa Pat && check_egraph_pattern(g, rule, p.head, matched)
     for child in p.children
       check_egraph_pattern(g, rule, child, matched)
     end
@@ -126,30 +135,46 @@ function cached_ids(g::EGraph, p::Pat, ws::Workspace)::Vector{Id}
     id = lookup_pat(g, p, ws)
     id > 0 ? Id[id] : UNDEF_ID_VEC
   elseif p.head isa Pat
+    # Most e-classes have a term: there is no index of the e-classes by number of children
     sorted_class_ids(g)
   elseif p.has_segment_children
     # EXPENSIVE: O(eclasses) scan — segment patterns match any arity so
     # the arity-indexed classes_by_op cache cannot be used.
     name_id = ws.constants[p.name_slot]
+    signature_id = ws.constants[p.signature_slot]
     flags = pattern_flags(p)
     ids = Id[]
     for (key, eclass) in g.classes
-      # The e-nodes with the same operation are next to each other
-      nodes = eclass.nodes
-      i = first_with_signature(nodes, v_make_signature(name_id, 0))
-      while i <= length(nodes) && v_signature_op(v_signature(nodes[i])) == name_id
-        if v_flags(nodes[i]) == flags
-          push!(ids, key.val)
-          break
-        end
-        i += 1
+      if has_operation(eclass.nodes, name_id, flags) ||
+         (signature_id != name_id && has_operation(eclass.nodes, signature_id, flags))
+        push!(ids, key.val)
       end
     end
     ids
   else
-    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
-    get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)
+    ids = classes_with_signature(g, p, p.name_slot, ws)
+    p.signature_slot == p.name_slot && return ids
+    object_ids = classes_with_signature(g, p, p.signature_slot, ws)
+    isempty(object_ids) && return ids
+    isempty(ids) ? object_ids : sort!(union(ids, object_ids))
   end
+end
+
+"The e-classes with an e-node that has as many children as `p`, and the signature of the constant at position `slot`."
+function classes_with_signature(g::EGraph, p::Pat, slot::Int, ws::Workspace)::Vector{Id}
+  signature = v_make_signature(ws.constants[slot], length(p.children))
+  get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)
+end
+
+"Is there, in `nodes`, an e-node with the given flags whose signature is made from the constant `op_id`?"
+function has_operation(nodes::ClassNodes, op_id::Id, flags::Id)::Bool
+  # The e-nodes with the same operation are next to each other
+  i = first_with_signature(nodes, v_make_signature(op_id, 0))
+  while i <= length(nodes) && v_signature_op(v_signature(nodes[i])) == op_id
+    v_flags(nodes[i]) == flags && return true
+    i += 1
+  end
+  false
 end
 
 """
@@ -163,8 +188,9 @@ about operations that `g` does not have (yet) free.
 function can_match(g::EGraph, p::Pat, ws::Workspace)::Bool
   p.type === PAT_EXPR || return true
   if !(p.head isa Pat) && !p.has_segment_children
-    signature = v_make_signature(ws.constants[p.name_slot], length(p.children))
-    isempty(get(g.classes_by_op, IdKey(signature), UNDEF_ID_VEC)) && return false
+    isempty(classes_with_signature(g, p, p.name_slot, ws)) &&
+      (p.signature_slot == p.name_slot || isempty(classes_with_signature(g, p, p.signature_slot, ws))) &&
+      return false
   end
   for child in p.children
     can_match(g, child, ws) || return false
@@ -175,9 +201,9 @@ end
 """
     lookup_ground_terms!(ws::Workspace, g::EGraph, p::Pat)::Bool
 
-Find the e-classes of the ground terms of pattern `p`, the terms without
-pattern variables, and leave their ids in `ws.ground_ids` for the e-matcher of
-`p`. Returns `false` if `g` does not have one of them: `p` has no match then.
+Find the e-classes of the ground terms of pattern `p` (see `isground` in `Pat`),
+and leave their ids in `ws.ground_ids` for the e-matcher of `p`. Returns `false`
+if `g` does not have one of them: `p` has no match then.
 
 This is done once before searching `p`, not in every e-class where `p` is
 searched.
@@ -335,6 +361,29 @@ function eqsat_search!(
   return n_matches
 end
 
+# The operation that a pattern variable is bound to can have any type. These two
+# functions are called by dynamic dispatch, only for the terms of a rule that
+# have such a variable: the rest of `instantiate_enode!` has no dispatch.
+
+"""
+The id of the constant that the signature of an e-node with operation `op` is
+made from, as in [`addexpr!`](@ref). With `insert = false`, it is `0` when `g`
+does not have the constant.
+"""
+function quoted_constant!(g::EGraph, op, insert::Bool)::Id
+  quoted_op = maybe_quote_operation(op)
+  insert ? add_constant!(g, quoted_op) : constant_id(g, quoted_op)
+end
+
+"""
+The e-class of operation `op` if it is a term, such as `Base.sin`, or `0` if it
+is a literal. With `insert = false`, it is also `0` when `g` does not have the term.
+"""
+function operation_term!(g::EGraph, op, insert::Bool)::Id
+  isexpr(op) || return Id(0)
+  insert ? addexpr!(g, op) : lookup_expr(g, op)
+end
+
 """
     instantiate_enode!(ws, g, bindings, isliteral_bitvec, p, insert = true)::Id
 
@@ -354,6 +403,10 @@ function instantiate_enode!(
   if p.type === PAT_VARIABLE
     # The variable is bound to an e-class, or to a literal by the id of its constant
     v_bitvec_check(isliteral_bitvec, p.idx) || return bindings[p.idx]
+    if p.is_operation
+      id = operation_term!(g, get_constant(g, bindings[p.idx]), insert)
+      iszero(id) || return id
+    end
     n = scratch_node!(ws, Id(0), Id(0), bindings[p.idx], 0)
     return insert ? add!(g, n) : lookup(g, n)
   elseif p.type === PAT_LITERAL
@@ -383,11 +436,21 @@ function instantiate_enode!(
   end
 
   ar = length(ids) - base
-  head_id = ws.constants[p.head_slot]
-  name_id = ws.constants[p.name_slot]
+  # The operation and the constant that its signature is made from, for the
+  # object that the rule refers to and for the name written in the rule
+  patvar = p.head
+  if patvar isa Pat
+    # The operation is the constant that the variable is bound to, as it is:
+    # another function can have the same name
+    constant_id = bindings[patvar.idx]
+    object = name = (constant_id, quoted_constant!(g, get_constant(g, constant_id), insert))
+  else
+    object = (ws.constants[p.head_slot], ws.constants[p.signature_slot])
+    name = (ws.constants[p.name_slot], ws.constants[p.name_slot])
+  end
   # In e-graphs of `Expr`, the operation of a call is the name of the function
-  node_head_id = needs_operation_quoting(g) ? name_id : head_id
-  n = scratch_node!(ws, pattern_flags(p), v_make_signature(name_id, ar), node_head_id, ar)
+  ((op_id, signature_id), other) = needs_operation_quoting(g) ? (name, object) : (object, name)
+  n = scratch_node!(ws, pattern_flags(p), v_make_signature(signature_id, ar), op_id, ar)
   for i in 1:ar
     @inbounds n[VECEXPR_META_LENGTH + i] = ids[base + i]
   end
@@ -396,8 +459,9 @@ function instantiate_enode!(
   insert && return add!(g, n)
 
   id = lookup(g, n)
-  if iszero(id) && head_id != name_id
-    v_set_head!(n, node_head_id == name_id ? head_id : name_id)
+  if iszero(id) && object != name
+    v_set_head!(n, other[1])
+    v_set_signature!(n, v_make_signature(other[2], ar))
     id = lookup(g, n)
   end
   id

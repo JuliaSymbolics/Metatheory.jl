@@ -95,16 +95,15 @@ function match_compile!(
   state::MatchCompilerState,
   coordinate::Vector{Int},
   parent_segments::Vector{Symbol},
-  is_term_operation = false,
 )
   if pat.type === PAT_EXPR
-    match_compile_expr!(pat, state, coordinate, parent_segments, is_term_operation)
+    match_compile_expr!(pat, state, coordinate, parent_segments)
   elseif pat.type === PAT_VARIABLE
-    match_compile_var!(pat, state, coordinate, parent_segments, is_term_operation)
+    match_compile_var!(pat, state, coordinate, parent_segments)
   elseif pat.type === PAT_SEGMENT
-    match_compile_segment!(pat, state, coordinate, parent_segments, is_term_operation)
+    match_compile_segment!(pat, state, coordinate, parent_segments)
   elseif pat.type === PAT_LITERAL
-    match_compile_literal!(pat, state, coordinate, parent_segments, is_term_operation)
+    match_compile_literal!(pat, state, coordinate, parent_segments)
   end
 end
 
@@ -171,7 +170,6 @@ function match_compile_expr!(
   state::MatchCompilerState,
   coordinate::Vector{Int},
   parent_segments,
-  is_term_operation = false,
 )
   @assert pattern.type === PAT_EXPR
   tsym = make_coord_symbol(coordinate)
@@ -179,11 +177,12 @@ function match_compile_expr!(
   push!(state.variables, Symbol(tsym, :_op) => nothing)
   push!(state.variables, Symbol(tsym, :_args) => nothing)
 
+  push!(state.program, match_term_expr(pattern, coordinate, parent_segments))
   pat_op = operation(pattern)
   if pat_op isa Pat
-    match_compile!(pat_op, state, coordinate, parent_segments, true)
+    # The term is a call, and the instruction above stored its operation
+    match_compile_var!(pat_op, state, coordinate, parent_segments, Symbol(tsym, :_op))
   end
-  push!(state.program, match_term_expr(pattern, coordinate, parent_segments))
 
   p_args = arguments(pattern)
   p_arity = length(p_args)
@@ -199,21 +198,18 @@ function match_compile_expr!(
   push!(state.program, match_term_expr_closing(pattern, state, [coordinate; p_arity], segments_so_far))
 end
 
+"""
+Bind the variable to `to_compare`, or compare them if it is bound already: the
+term at `coordinate`, or its operation when the variable is the operation.
+"""
 function match_compile_var!(
   patvar::Pat,
   state::MatchCompilerState,
   coordinate::Vector{Int},
   parent_segments,
-  is_term_operation_patvar = false,
+  to_compare = get_coord(coordinate, parent_segments),
 )
   @assert patvar.type === PAT_VARIABLE
-  tsym = make_coord_symbol(coordinate[1:(end - 1)])
-
-  to_compare = if is_term_operation_patvar
-    :(operation($tsym))
-  else
-    get_coord(coordinate, parent_segments)
-  end
   instruction = if state.pvars_bound[patvar.idx]
     # Pattern variable with the same Debrujin index has appeared in the
     # pattern before this (is bound). Just check for equality.
@@ -233,10 +229,8 @@ function match_compile_segment!(
   state::MatchCompilerState,
   coordinate::Vector{Int},
   parent_segments,
-  is_term_operation_patvar = false,
 )
   @assert patvar.type === PAT_SEGMENT
-  @assert !is_term_operation_patvar
 
   tsym = make_coord_symbol(coordinate[1:(end - 1)])
   tsym_args = Symbol(tsym, :_args)
@@ -267,7 +261,6 @@ function match_compile_literal!(
   state::MatchCompilerState,
   coordinate::Vector{Int},
   segments_so_far,
-  is_term_operation_patvar = false,
 )
   @assert p.type === PAT_LITERAL
   to_compare = get_coord(coordinate, segments_so_far)
@@ -288,10 +281,8 @@ end
 match_term_op(pattern::Pat, tsym::Symbol, ::Union{Symbol,Expr}) =
   :($(Symbol(tsym, :_op)) == $(QuoteNode(pattern.head)) || @goto backtrack)
 
-function match_term_op(::Pat, tsym::Symbol, pat::Pat)
-  @assert pat.type === PAT_VARIABLE
-  :($(Symbol(tsym, :_op)) == $(varname(pat.name)) || @goto backtrack)
-end
+# The operation is a pattern variable: the next instruction binds it, or compares it
+match_term_op(::Pat, ::Symbol, ::Pat) = nothing
 
 function match_term_expr(pattern::Pat, coordinate, segments_so_far)
   @assert pattern.type === PAT_EXPR

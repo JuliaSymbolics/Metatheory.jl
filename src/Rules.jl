@@ -198,13 +198,16 @@ function instantiate(left, pat::Pat, bindings)
     for parg in pat.children
       instantiate_arg!(ntail, left, parg, bindings)
     end
-    maketerm(typeof(left), operation(pat), ntail, nothing)
+    maketerm(typeof(left), instantiate_operation(pat, pat.head, bindings), ntail, nothing)
   elseif pat.type === PAT_LITERAL
     pat.head
   elseif pat.type === PAT_VARIABLE || pat.type === PAT_SEGMENT
     bindings[pat.idx]
   end
 end
+
+"The operation of the term that `pat` builds: `op`, or what its pattern variable is bound to."
+instantiate_operation(pat::Pat, op, bindings) = pat.head isa Pat ? bindings[pat.head.idx] : op
 
 function instantiate_arg!(acc, left, pat::Pat, bindings)
   if pat.type === PAT_SEGMENT
@@ -221,7 +224,7 @@ function instantiate(left::Expr, pat::Pat, bindings)
       for parg in pat.children
         instantiate_arg!(ntail, left, parg, bindings)
       end
-      maketerm(Expr, :call, [pat.name; ntail], nothing)
+      maketerm(Expr, :call, pushfirst!(ntail, instantiate_operation(pat, pat.name, bindings)), nothing)
     else
       for parg in children(pat)
         instantiate_arg!(ntail, left, parg, bindings)

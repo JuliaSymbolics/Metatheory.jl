@@ -35,18 +35,17 @@ Base.@kwdef mutable struct EMatchCompilerState
 
   "Positions, in the constants of the rule, of the constants that the program reads"
   constant_slots::Vector{Int} = Int[]
+
+  """
+  For each pattern variable, is it bound by the operation of an e-node? It is
+  then bound to a constant, in the `literal_id` of its address: the σ variable
+  at this address is not an e-class.
+  """
+  bound_by_operation::BitVector = BitVector()
 end
 
 "The flags of the e-nodes that pattern `p` can match."
 pattern_flags(p::Pat)::Id = Id(VECEXPR_FLAG_ISTREE) | (p.iscall ? Id(VECEXPR_FLAG_ISCALL) : Id(0))
-
-"""
-The error message for `p`, a term of a pattern whose operation is a pattern
-variable, as in `(~f)(~x)`. E-graphs keep the operation of a term as a
-constant: they can neither match nor build such a term. Classical rewriting can.
-"""
-variable_operation_message(p::Pat)::String =
-  "the operation of `$p` is a pattern variable: e-graphs can neither match nor build such a term, only classical rewriting can"
 
 """
 The local variable of the e-matcher that holds the id, in the e-graph being
@@ -97,11 +96,12 @@ scratch memory is taken from `ws`, where `ws.constants` must hold the ids, in
 `g`, of the constants of the rule and `ws.ground_ids` the e-classes of the
 ground terms of the pattern (see `EGraphs.lookup_ground_terms!`).
 
-The constants of `p` must have been indexed with `Patterns.index_constants!`.
+The constants of `p` must have been indexed with `Patterns.index_constants!`,
+and its pattern variables unified with `Patterns.unify_patvars!`.
 """
 function ematch_compile(p, pvars)
   # Create the compiler state with the right number of pattern variables
-  state = EMatchCompilerState(; patvar_to_addr = fill(-1, length(pvars)))
+  state = EMatchCompilerState(; patvar_to_addr = fill(-1, length(pvars)), bound_by_operation = falses(length(pvars)))
 
   # The e-classes of the ground terms are found before the e-matcher is called.
   # They are the first σ variables.
@@ -213,14 +213,15 @@ end
 
 # ==============================================================
 # Ground Terms
-# A ground term has no pattern variables: it can only match the e-class that represents it.
+# A ground term has no pattern variables, and is looked up once: it can only match the e-class that represents it.
 # ==============================================================
 
 """
     foreach_ground_term(f, p::Pat)
 
-Call `f` on the ground terms of pattern `p`: its largest subterms without
-pattern variables. The e-matcher of `p` expects their e-classes in this order.
+Call `f` on the ground terms of pattern `p`: its largest subterms that are
+looked up instead of matched (see `isground` in `Pat`). The e-matcher of `p`
+expects their e-classes in this order.
 """
 function foreach_ground_term(f::F, p::Pat) where {F}
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
@@ -260,12 +261,6 @@ function ematch_compile_expr!(p::Pat, state::EMatchCompilerState, addr::Int)
 
   if haskey(state.ground_terms_to_addr, p)
     push!(state.program, check_eq_expr(addr, state.ground_terms_to_addr[p]))
-    return
-  end
-
-  if p.head isa Pat
-    # Unreachable from `saturate!` and `EGraphs.ematch`, which reject the rule first
-    push!(state.program, :(throw($(UnsupportedRuleError)($(variable_operation_message(p)))); return 0))
     return
   end
 
@@ -352,7 +347,10 @@ end
 function ematch_compile_var!(p::Pat, state::EMatchCompilerState, addr::Int)
   @assert p.type === PAT_VARIABLE
 
-  instruction = if state.patvar_to_addr[p.idx] != -1
+  instruction = if state.bound_by_operation[p.idx]
+    # The variable is bound to a constant: the e-class must have it as a literal
+    check_literal_expr(addr, state.patvar_to_addr[p.idx])
+  elseif state.patvar_to_addr[p.idx] != -1
     # Pattern variable with the same Debrujin index has appeared in the
     # pattern before this. Just check if the current e-class id matches the one
     # That was already encountered.
@@ -363,7 +361,10 @@ function ematch_compile_var!(p::Pat, state::EMatchCompilerState, addr::Int)
     # insert instruction for checking predicates or type.
     push!(state.enode_idx_addresses, addr)
     # Runtime dispatch needed
-    check_var_expr(addr, p.predicate, p.idx)
+    # An operation is a constant: the variable is bound to every literal of the
+    # e-class, as if it had the type `Any`, and not to the e-class.
+    predicate = p.is_operation && p.predicate === alwaystrue ? Base.Fix2(isa, Any) : p.predicate
+    check_var_expr(addr, predicate, p.idx)
   end
   push!(state.program, instruction)
 end
@@ -380,32 +381,104 @@ end
 # ==============================================================
 
 """
+    operation_exprs(state, addr, p::Pat, arity::Int, exact::Bool)
+
+How a bind instruction finds the e-nodes of an e-class with the operation of
+`p` and `arity` children, or at least `arity` if not `exact`:
+
+- `first` sets the index of the first e-node to try when the instruction is
+  entered after it tried every e-node, and skips the e-nodes that cannot match;
+- `in_range` is false for e-node `n` when neither it nor the next ones can match;
+- `test` is true if e-node `n` has the operation of `p`, and `arity` children if `exact`;
+- `bind` binds the operation of `p` to the operation of e-node `n`, if it is a
+  pattern variable that is not bound yet.
+
+The e-nodes of an e-class are sorted by signature: those with the operation of
+`p` are next to each other. They are in two places when the operation has two
+signatures, for its name in the rule and for the name of the object (see
+`signature_slot` in `Pat`): each place is found with a binary search. Every
+e-node is tried when the operation of `p` is a pattern variable.
+"""
+function operation_exprs(state::EMatchCompilerState, addr::Int, p::Pat, arity::Int, exact::Bool)
+  if p.head isa Pat
+    (test, bind) = operation_variable_exprs(state, p.head)
+    exact && (test = :(v_arity(n) === $arity && $test))
+    return (; first = nothing, in_range = true, test, bind)
+  end
+
+  head_id = constant_sym!(state, p.head_slot)
+  name_id = constant_sym!(state, p.name_slot)
+  test = :(v_head(n) === $head_id || v_head(n) === $name_id)
+
+  enode_idx = Symbol(:enode_idx, addr)
+
+  if p.signature_slot != p.name_slot
+    signature_id = constant_sym!(state, p.signature_slot)
+    max_arity = exact ? arity : VECEXPR_MAX_ARITY
+    first = quote
+      (low_op, high_op) = minmax($name_id, $signature_id)
+      high_signature = v_make_signature(high_op, $arity)
+      $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, v_make_signature(low_op, $arity)))
+      # After the e-nodes with the lower signature, go to those with the higher one
+      if $enode_idx <= length(nodes) &&
+         v_make_signature(low_op, $max_arity) < v_signature(@inbounds nodes[$enode_idx]) < high_signature
+        $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, high_signature)
+      end
+    end
+    in_range = :(v_signature(n) <= v_make_signature(high_op, $max_arity))
+    return (; first, in_range, test, bind = nothing)
+  end
+
+  first = quote
+    signature = v_make_signature($name_id, $arity)
+    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+  end
+  in_range = exact ? :(v_signature(n) === signature) : :(v_signature_op(v_signature(n)) === $name_id)
+  (; first, in_range, test, bind = nothing)
+end
+
+"The `test` and `bind` of [`operation_exprs`](@ref) for the pattern variable `patvar`."
+function operation_variable_exprs(state::EMatchCompilerState, patvar::Pat)
+  idx = patvar.idx
+  addr = state.patvar_to_addr[idx]
+  addr == -1 || return (:(v_head(n) === $(Symbol(:literal_id, addr))), nothing)
+
+  addr = state.patvar_to_addr[idx] = state.memsize
+  state.memsize += 1
+  state.bound_by_operation[idx] = true
+  # `saturate!` and `EGraphs.ematch` reject a predicate function: this is a type
+  test = patvar.predicate === alwaystrue || :($(patvar.predicate)(Metatheory.EGraphs.get_constant(g, v_head(n))))
+  bind = quote
+    $(Symbol(:literal_id, addr)) = v_head(n)
+    isliteral_bitvec = v_bitvec_set(isliteral_bitvec, $idx)
+  end
+  (test, bind)
+end
+
+"""
 Bind instruction for a PAT_EXPR: try the e-nodes of the e-class in σ`addr`
 that have the operation and the number of children of the pattern, one for
-each time the instruction is entered. They are next to each other, because the
-e-nodes of an e-class are sorted by signature.
+each time the instruction is entered.
 """
 function bind_expr(state::EMatchCompilerState, addr::Int, p::Pat, memrange)
   @assert p.type === PAT_EXPR
-  head_id = constant_sym!(state, p.head_slot)
-  name_id = constant_sym!(state, p.name_slot)
+  op = operation_exprs(state, addr, p, arity(p), true)
   enode_idx = Symbol(:enode_idx, addr)
   quote
     nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
-    signature = v_make_signature($name_id, $(arity(p)))
-    # Entering the instruction after it tried every e-node: find the first one
-    $enode_idx == 1 && ($enode_idx = Metatheory.EGraphs.first_with_signature(nodes, signature))
+    $(op.first)
     if $enode_idx <= length(nodes)
       n = @inbounds nodes[$enode_idx]
-      if v_signature(n) === signature
+      if $(op.in_range)
         $(push_pc_expr())
         $enode_idx += 1
 
         # When this node does not match, backtracking tries the next one.
         v_flags(n) === $(pattern_flags(p)) || @goto backtrack
-        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+        $(op.test) || @goto backtrack
 
         # Node has matched.
+        $(op.bind)
         $([:($(Symbol(:σ, j)) = n[$i + $VECEXPR_META_LENGTH]) for (i, j) in enumerate(memrange)]...)
         pc += 0x0001
         @goto compute
@@ -429,17 +502,13 @@ before can be dropped from the buffer only if no match was produced in the
 meantime: every match produced since refers to it. `seg_offset` is the offset
 of the segment written by this instruction (`typemax(UInt64)` if none) and
 `seg_offset_matches` the number of matches found when it was written.
-
-The e-nodes with the operation of the pattern are next to each other in the
-e-class, by increasing number of children.
 """
 function bind_segment_expr(
   state::EMatchCompilerState,
   addr::Int, p::Pat, fixed_addr_range, seg_offset_sym::Symbol,
   n_prefix::Int, n_suffix::Int, n_min::Int,
 )
-  head_id = constant_sym!(state, p.head_slot)
-  name_id = constant_sym!(state, p.name_slot)
+  op = operation_exprs(state, addr, p, n_min, false)
   seg_matches_sym = Symbol(seg_offset_sym, :_matches)
   enode_idx = Symbol(:enode_idx, addr)
 
@@ -472,22 +541,19 @@ function bind_segment_expr(
     end
 
     nodes = Metatheory.EGraphs.canonical_class(g, $(Symbol(:σ, addr))).nodes
-    # Entering the instruction after it tried every e-node: find the first one
-    # with the operation, and enough children
-    if $enode_idx == 1
-      $enode_idx = Metatheory.EGraphs.first_with_signature(nodes, v_make_signature($name_id, $n_min))
-    end
+    $(op.first)
     if $enode_idx <= length(nodes)
       n = @inbounds nodes[$enode_idx]
-      if v_signature_op(v_signature(n)) === $name_id
+      if $(op.in_range)
         $(push_pc_expr())
         $enode_idx += 1
 
         # Check flags, operation, and minimum required arity.
         # When this node does not match, backtracking tries the next one.
         v_flags(n) === $(pattern_flags(p)) || @goto backtrack
-        v_head(n) === $head_id || (v_head(n) === $name_id || @goto backtrack)
+        $(op.test) || @goto backtrack
         v_arity(n) >= $n_min || @goto backtrack
+        $(op.bind)
 
         # Assign fixed prefix children
         $(prefix_assigns...)
@@ -619,6 +685,21 @@ function check_eq_expr(addr_a::Int, addr_b::Int)
     else
       @goto backtrack
     end
+  end
+end
+
+"""
+Checks that the e-class in σ`addr` has, as a literal, the constant that a
+pattern variable was bound to at address `operation_addr`, by the operation of
+an e-node.
+"""
+function check_literal_expr(addr::Int, operation_addr::Int)
+  quote
+    if Metatheory.EGraphs.has_literal(g, $(Symbol(:σ, addr)), $(Symbol(:literal_id, operation_addr)))
+      pc += 0x0001
+      @goto compute
+    end
+    @goto backtrack
   end
 end
 

@@ -29,6 +29,13 @@ of tasks at the same time.
 """
 mutable struct Pat
   type::PatternType
+  """
+  Is this a term without pattern variables that an e-graph is asked for once,
+  with one signature for each of its operations? `Base.sin(1)` is not: its
+  operation has two signatures (see `signature_slot`), and an e-graph can have
+  a term for each of them, in different e-classes. It is matched like
+  `Base.sin(~x)`.
+  """
   isground::Bool
   "true if any immediate child is PAT_SEGMENT (cached for hot-path instantiation check)"
   has_segment_children::Bool
@@ -47,27 +54,42 @@ mutable struct Pat
   """
   head_slot::Int
   name_slot::Int
+  """
+  For `PAT_EXPR`: position of the quoted `head`. The signature of an e-node is
+  made from its operation: from the constant at `signature_slot` when the
+  operation is `head`, and from the one at `name_slot` when it is `name`. They
+  differ when the rule does not write the name of the function: `Base.sin`
+  and `÷` are the functions `sin` and `div`.
+  """
+  signature_slot::Int
+  """
+  For `PAT_VARIABLE`: is the variable the operation of a term anywhere in the
+  rule, as `~f` in `(~f)(~x)`? E-graphs then bind it to a constant, which is
+  what the operation of an e-node is, not to an e-class. It is the same for
+  all the occurrences of a variable (see [`unify_patvars!`](@ref)).
+  """
+  is_operation::Bool
 end
 
 
-pat_literal(val)::Pat = Pat(PAT_LITERAL, true, false, false, -1, alwaystrue, val, val, Pat[], 0, 0)
+pat_literal(val)::Pat = Pat(PAT_LITERAL, true, false, false, -1, alwaystrue, val, val, Pat[], 0, 0, 0, false)
 
 pat_var(type::PatternType, var::Symbol, idx::Int, predicate::Function) =
-  Pat(type, false, false, false, idx, predicate, var, var, Pat[], 0, 0)
+  Pat(type, false, false, false, idx, predicate, var, var, Pat[], 0, 0, 0, false)
 pat_var(type::PatternType, var::Symbol, idx::Int) = pat_var(type, var, idx, alwaystrue)
 pat_var(type::PatternType, var::Symbol) = pat_var(type, var, -1)
 
 
 function pat_expr(iscall::Bool, op, qop, args::Vector{Pat})
   has_segs = any(x -> x.type === PAT_SEGMENT, args)
-  # A term whose operation is a pattern variable is not ground
-  isground = !(op isa Pat) && all(x -> x.isground, args)
-  Pat(PAT_EXPR, isground, has_segs, iscall, -1, alwaystrue, op, qop, args, 0, 0)
+  has_one_signature = !(op isa Pat) && same_constant(maybe_quote_operation(op), qop)
+  isground = has_one_signature && all(x -> x.isground, args)
+  Pat(PAT_EXPR, isground, has_segs, iscall, -1, alwaystrue, op, qop, args, 0, 0, 0, false)
 end
 
 pat_expr(iscall, op, args::Vector{Pat}) = pat_expr(iscall, op, maybe_quote_operation(op), args)
 
-pat_empty() = Pat(PAT_EXPR, true, false, false, -1, alwaystrue, nothing, nothing, Pat[], 0, 0)
+pat_empty() = Pat(PAT_EXPR, true, false, false, -1, alwaystrue, nothing, nothing, Pat[], 0, 0, 0, false)
 
 """
 Return `true` if a pattern variable named `name` appears as a segment (PAT_SEGMENT) in `p`.
@@ -143,7 +165,10 @@ Return a copy of `p` in which every pattern variable has its position in
 predicates with `p`.
 """
 function renumbered(p::Pat, pvars::Vector{Symbol})::Pat
-  q = Pat(p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children, p.head_slot, p.name_slot)
+  q = Pat(
+    p.type, p.isground, p.has_segment_children, p.iscall, p.idx, p.predicate, p.head, p.name, p.children,
+    p.head_slot, p.name_slot, p.signature_slot, p.is_operation,
+  )
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
     q.idx = findfirst(==(p.name), pvars)
   elseif p.type === PAT_EXPR && !p.isground
@@ -232,6 +257,7 @@ function index_constants!(p::Pat, constants::Vector{Any})
     else
       p.head_slot = constant_slot!(constants, p.head)
       p.name_slot = constant_slot!(constants, p.name)
+      p.signature_slot = constant_slot!(constants, maybe_quote_operation(p.head))
     end
     for child in p.children
       index_constants!(child, constants)
@@ -261,6 +287,8 @@ for equality, so all its occurrences, in all of `patterns`, must agree:
   hold. Two type predicates are combined by intersecting the types, two
   predicate functions by [`AllPredicates`](@ref). A type and a function on the
   same variable are rejected.
+- Every occurrence is marked with `is_operation` if any of them is the
+  operation of a term.
 
 The two sides of a `-->`, `==` or `!=` rule are unified together: the
 predicates of the rule hold whichever side they are written on and whichever
@@ -269,16 +297,19 @@ side is matched.
 function unify_patvars!(patterns::Pat...)
   kinds = Dict{Symbol,PatternType}()
   predicates = Dict{Symbol,Function}()
+  operations = Set{Symbol}()
   for p in patterns
-    collect_patvars!(kinds, predicates, p)
+    collect_patvars!(kinds, predicates, operations, p)
   end
-  isempty(predicates) && return
+  isempty(predicates) && isempty(operations) && return
   for p in patterns
-    apply_predicates!(predicates, p)
+    update_patvars!(predicates, operations, p)
   end
 end
 
-function collect_patvars!(kinds::Dict{Symbol,PatternType}, predicates::Dict{Symbol,Function}, p::Pat)
+function collect_patvars!(
+  kinds::Dict{Symbol,PatternType}, predicates::Dict{Symbol,Function}, operations::Set{Symbol}, p::Pat
+)
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
     get!(kinds, p.name, p.type) === p.type || throw(
       InvalidRuleError(
@@ -292,20 +323,24 @@ function collect_patvars!(kinds::Dict{Symbol,PatternType}, predicates::Dict{Symb
     p.predicate === alwaystrue && return
     predicates[p.name] = haskey(predicates, p.name) ? both_predicates(p.name, predicates[p.name], p.predicate) : p.predicate
   elseif p.type === PAT_EXPR
-    p.head isa Pat && collect_patvars!(kinds, predicates, p.head)
+    if p.head isa Pat
+      push!(operations, p.head.name)
+      collect_patvars!(kinds, predicates, operations, p.head)
+    end
     for child in p.children
-      collect_patvars!(kinds, predicates, child)
+      collect_patvars!(kinds, predicates, operations, child)
     end
   end
 end
 
-function apply_predicates!(predicates::Dict{Symbol,Function}, p::Pat)
+function update_patvars!(predicates::Dict{Symbol,Function}, operations::Set{Symbol}, p::Pat)
   if p.type === PAT_VARIABLE || p.type === PAT_SEGMENT
     p.predicate = get(predicates, p.name, alwaystrue)
+    p.is_operation = p.name in operations
   elseif p.type === PAT_EXPR
-    p.head isa Pat && apply_predicates!(predicates, p.head)
+    p.head isa Pat && update_patvars!(predicates, operations, p.head)
     for child in p.children
-      apply_predicates!(predicates, child)
+      update_patvars!(predicates, operations, child)
     end
   end
 end

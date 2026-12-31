@@ -26,9 +26,9 @@ mutable struct Workspace
   "E-class ids of the children of the e-nodes being instantiated."
   const ids::OptBuffer{UInt64}
   """
-  E-class ids of the ground terms of the pattern being searched: the terms
-  without variables are looked up once before searching a pattern, and not in
-  every e-class where the pattern is searched.
+  E-class ids of the ground terms of the pattern being searched (see `isground`
+  in `Pat`): they are looked up once before searching a pattern, and not in every
+  e-class where the pattern is searched.
   """
   const ground_ids::OptBuffer{UInt64}
   "Scratch e-nodes, one for each arity: `nodes[arity + 1]`."

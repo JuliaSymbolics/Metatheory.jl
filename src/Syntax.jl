@@ -92,6 +92,16 @@ function _slot_match(name::Symbol, slots)
   nothing
 end
 
+"""
+Is `op`, the operation of a term, a pattern variable? It is written `~f`, or `f`
+if `f` is one of the `slots` declared without `~`, with or without a predicate.
+"""
+function is_operation_variable(op, slots)::Bool
+  iscall(op) && return operation(op) === :(~)
+  name = Meta.isexpr(op, :(::), 2) ? op.args[1] : op
+  name isa Symbol && !isnothing(_slot_match(name, slots))
+end
+
 function makepattern(x, pvars, slots, mod, splat = false)::Pat
   slot = x isa Symbol ? _slot_match(x, slots) : (x in slots ? x : nothing)
   if !isnothing(slot)
@@ -110,8 +120,15 @@ function makepattern(ex::Expr, pvars, slots, mod = @__MODULE__, splat = false)::
 
   if iscall(ex)
     op = operation(ex)
-    # If operation is a pattern variable
-    iscall(op) && operation(op) == :(~) && (op = makepattern(op, pvars, slots, mod))
+    if is_operation_variable(op, slots)
+      op = makepattern(op, pvars, slots, mod)
+      op.type === PAT_SEGMENT && throw(
+        InvalidRuleError(
+          "the segment variable `~~$(op.name)` is the operation of a term, which is one object, not a sequence of terms: \
+           write `~$(op.name)`",
+        ),
+      )
+    end
     # Optionally quote function objects
     args = arguments(ex)
     if op === :(~) # is a variable or segment
@@ -260,7 +277,8 @@ expression and rewrites it if it matches the LHS pattern to the RHS pattern,
 returns `nothing` otherwise. The rule language is described below.
 
 LHS can be any possibly nested function call expression where any of the arguments can
-optionally be a Slot (`~x`) or a Segment (`~x...`) (described below).
+optionally be a Slot (`~x`) or a Segment (`~x...`) (described below). The operation of a
+call can be a Slot too, as in `(~f)(~x)`.
 
 SLOTS is an optional list of symbols to be interpreted as slots or segments
 directly (without using `~`).  To declare slots for several rules at once, see
@@ -319,7 +337,7 @@ julia> r(:(sin(2a)^2 + cos(a)^2))
 A rule without `~`
 ```julia
 julia> r = @slots x y z @rule x(y + z) --> x*y + x*z
-x(y + z) --> x*y + x*z
+(~x)(~y + ~z) --> ~x * ~y + ~x * ~z
 ```
 
 **Segment**:
